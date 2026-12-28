@@ -7,6 +7,16 @@ const $ = id => document.getElementById(id);
 const statusEl = $('status');
 const setStatus = (msg, err = false) => { statusEl.textContent = msg; statusEl.className = err ? 'error' : ''; };
 
+const COORD_DEPTH = { Point: 0, MultiPoint: 1, LineString: 1, MultiLineString: 2, Polygon: 2, MultiPolygon: 3 };
+
+function validCoords(c, depth) {
+  if (!Array.isArray(c) || !c.length) return false;
+  if (depth === 0) {
+    return c.length >= 2 && c.slice(0, 2).every(Number.isFinite) && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90;
+  }
+  return c.every(x => validCoords(x, depth - 1));
+}
+
 /**
  * Put an icon in `el`: instantly a Font Awesome fallback, then — if the OSM tags match an iD preset —
  * the tag-specific icon (Maki / Temaki / Font Awesome SVG), tinted with CSS masking.
@@ -24,20 +34,207 @@ function setIcon(el, fallbackClass, tags) {
 }
 loadIcons(); // warm the preset index so the first click is fast
 
+// ---------------------------------------------------------------- pages (projects)
+// Each page is an independent highlighting project with its own selection and map view.
+// `selected` always points at the active page's feature Map, so the rest of the app works per page.
+
+const PAGES_KEY = 'osm-picker-pages-v1';
+const MAX_PAGES = 20;
+
+let pages = [];
+let activeId = null;
+/** Selected features of the ACTIVE page, keyed by feature id. */
+let selected = new Map();
+
+const activePage = () => pages.find(p => p.id === activeId);
+const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+function loadPages() {
+  try {
+    const data = JSON.parse(localStorage.getItem(PAGES_KEY) ?? 'null');
+    if (data?.v !== 1 || !Array.isArray(data.pages) || !data.pages.length) return false;
+    for (const raw of data.pages.slice(0, MAX_PAGES)) {
+      const features = new Map();
+      (Array.isArray(raw.features) ? raw.features : []).forEach((f, i) => {
+        const d = COORD_DEPTH[f?.geometry?.type];
+        if (f?.type !== 'Feature' || d === undefined || !validCoords(f.geometry.coordinates, d)) return;
+        f.properties = f.properties && typeof f.properties === 'object' ? f.properties : {};
+        features.set(String(f.id ?? `restored:${i}`), { ...f, id: String(f.id ?? `restored:${i}`) });
+      });
+      const v = raw.view;
+      const view = Array.isArray(v?.center) && v.center.every(Number.isFinite) && Number.isFinite(v.zoom)
+        ? { center: v.center, zoom: v.zoom } : null;
+      pages.push({ id: String(raw.id ?? newId()), name: String(raw.name ?? 'Project').slice(0, 40) || 'Project', features, view });
+    }
+    activeId = pages.some(p => p.id === data.active) ? data.active : pages[0].id;
+    return pages.length > 0;
+  } catch { pages = []; return false; }
+}
+
+if (!loadPages()) {
+  pages = [{ id: newId(), name: 'Project 1', features: new Map(), view: null }];
+  activeId = pages[0].id;
+}
+selected = activePage().features;
+
+let saveTimer, saveWarned = false;
+function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 300); }
+function persistNow() {
+  clearTimeout(saveTimer);
+  const data = {
+    v: 1, active: activeId,
+    pages: pages.map(p => ({ id: p.id, name: p.name, view: p.view, features: [...p.features.values()] })),
+  };
+  try { localStorage.setItem(PAGES_KEY, JSON.stringify(data)); saveWarned = false; }
+  catch {
+    if (!saveWarned) { saveWarned = true; setStatus('Could not save your projects in this browser (storage full?). Export your work to keep it.', true); }
+  }
+}
+window.addEventListener('pagehide', persistNow);
+
 const map = new maplibregl.Map({
   container: 'map',
   style: 'https://tiles.openfreemap.org/styles/liberty',
-  center: [8.5417, 47.3769], // Zürich
-  zoom: 14,
+  center: activePage().view?.center ?? [8.5417, 47.3769], // default: Zürich
+  zoom: activePage().view?.zoom ?? 14,
 });
 map.addControl(new maplibregl.NavigationControl());
 map.addControl(new maplibregl.ScaleControl());
 
+// ---------------------------------------------------------------- page tabs UI
+
+const pageTabs = $('page-tabs');
+
+function renderPages() {
+  pageTabs.replaceChildren();
+  for (const p of pages) {
+    const tab = document.createElement('div');
+    tab.className = 'page-tab' + (p.id === activeId ? ' on' : '');
+    tab.dataset.id = p.id;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-selected', String(p.id === activeId));
+
+    const name = document.createElement('button');
+    name.className = 'pname';
+    name.textContent = p.name;
+    name.title = 'Click to open · double-click to rename';
+    name.onclick = () => switchTo(p.id);
+    name.ondblclick = () => startRename(p, name);
+
+    const count = document.createElement('span');
+    count.className = 'pcount';
+    count.textContent = p.features.size || '';
+
+    const close = document.createElement('button');
+    close.className = 'pclose';
+    close.textContent = '×';
+    close.title = 'Close page';
+    close.disabled = pages.length === 1;
+    close.onclick = ev => { ev.stopPropagation(); requestClose(p, close); };
+
+    tab.append(name, count, close);
+    pageTabs.append(tab);
+  }
+  $('page-add').disabled = pages.length >= MAX_PAGES;
+  pageTabs.querySelector('.page-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function updatePageCounts() {
+  for (const p of pages) {
+    const el = pageTabs.querySelector(`.page-tab[data-id="${p.id}"] .pcount`);
+    if (el) el.textContent = p.features.size || '';
+  }
+}
+
+function startRename(p, nameBtn) {
+  const input = document.createElement('input');
+  input.className = 'prename';
+  input.value = p.name;
+  input.maxLength = 40;
+  nameBtn.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = commit => {
+    if (done) return;
+    done = true;
+    if (commit && input.value.trim()) { p.name = input.value.trim(); persist(); }
+    renderPages();
+  };
+  input.onblur = () => finish(true);
+  input.onkeydown = ev => {
+    if (ev.key === 'Enter') finish(true);
+    else if (ev.key === 'Escape') finish(false);
+  };
+}
+
+/** Closing a non-empty page takes two clicks (the button turns into "Delete?") — no native dialogs. */
+function requestClose(p, btn) {
+  if (pages.length === 1) return;
+  if (p.features.size === 0 || btn.dataset.armed) return closePage(p.id);
+  btn.dataset.armed = '1';
+  btn.textContent = 'Delete?';
+  btn.classList.add('armed');
+  setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = '×'; btn.classList.remove('armed'); } }, 3000);
+}
+
+function currentView() { return { center: map.getCenter().toArray(), zoom: +map.getZoom().toFixed(2) }; }
+
+function addPage() {
+  if (pages.length >= MAX_PAGES) return;
+  let n = pages.length + 1;
+  while (pages.some(p => p.name === `Project ${n}`)) n++;
+  const page = { id: newId(), name: `Project ${n}`, features: new Map(), view: currentView() };
+  pages.push(page);
+  switchTo(page.id);
+}
+
+function switchTo(id) {
+  const next = pages.find(p => p.id === id);
+  if (!next || id === activeId) return;
+  activePage().view = currentView();
+  resetRoute(); // an unfinished route belongs to the page it was drawn on
+  activeId = id;
+  selected = next.features;
+  refreshSelection();
+  renderPages();
+  if (next.view) map.jumpTo({ center: next.view.center, zoom: next.view.zoom });
+  else if (next.features.size) fitToAll(next);
+  setStatus('');
+  persist();
+}
+
+function closePage(id) {
+  if (pages.length === 1) return;
+  const i = pages.findIndex(p => p.id === id);
+  const wasActive = id === activeId;
+  pages.splice(i, 1);
+  if (wasActive) {
+    activeId = null; // force switchTo to run
+    const neighbour = pages[Math.min(i, pages.length - 1)];
+    activeId = neighbour.id;
+    selected = neighbour.features;
+    resetRoute();
+    refreshSelection();
+    if (neighbour.view) map.jumpTo({ center: neighbour.view.center, zoom: neighbour.view.zoom });
+  }
+  renderPages();
+  persist();
+}
+
+function fitToAll(page) {
+  const b = new maplibregl.LngLatBounds();
+  const walk = c => typeof c[0] === 'number' ? b.extend(c) : c.forEach(walk);
+  for (const f of page.features.values()) walk(f.geometry.coordinates);
+  if (!b.isEmpty()) map.fitBounds(b, { padding: 80, maxZoom: 17, animate: false });
+}
+
+$('page-add').onclick = addPage;
+map.on('moveend', () => { const p = activePage(); if (p) { p.view = currentView(); persist(); } });
+renderPages();
+
 /** Colour/opacity given to newly added highlights (editable in the panel). */
 const DEFAULTS = { color: '#ff3b30', opacity: 0.9, width: 5 };
-
-/** Selected features keyed by "type/id". */
-const selected = new Map();
 
 map.on('load', () => {
   map.addSource('sel', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -58,6 +255,7 @@ map.on('load', () => {
     layout: { 'line-cap': 'round', 'line-join': 'round' } });
   map.addLayer({ id: 'sel-point', type: 'circle', source: 'sel', filter: ['==', '$type', 'Point'],
     paint: { 'circle-radius': ['max', 4, ['*', w, 1.8]], 'circle-color': color, 'circle-opacity': op, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3, 'circle-stroke-opacity': op } });
+  pushSource(); // show the restored page's highlights
 });
 
 map.getCanvas().style.cursor = 'crosshair';
@@ -152,30 +350,33 @@ function candidateRow(c, sub, title, ul) {
 }
 
 async function select(c) {
+  const page = activePage(); // the page the user clicked on, even if they switch while this loads
   const key = c.type === 'street' ? `street:${c.name}:${c.id}` : `${c.type}/${c.id}`;
-  if (selected.has(key)) return;
+  if (page.features.has(key)) return;
   setStatus(`Loading ${c.name}…`);
   try {
     const feature = c.type === 'street'
       ? await fetchStreet(c, lastClick.lat, lastClick.lon)
       : await fetchGeometry(c.type, c.id);
-    addFeature(feature);
-    setStatus(`Added ${c.name}`);
+    addFeature(feature, true, page);
+    setStatus(page === activePage() ? `Added ${c.name}` : `Added ${c.name} to “${page.name}”`);
   } catch (err) {
     setStatus(`Could not load ${c.name}: ${err.message}`, true);
   }
 }
 
-function addFeature(feature, refresh = true) {
+function addFeature(feature, refresh = true, page = activePage()) {
   feature.properties.hl_color ??= DEFAULTS.color;
   feature.properties.hl_opacity ??= DEFAULTS.opacity;
   feature.properties.hl_width ??= DEFAULTS.width;
-  selected.set(feature.id, feature);
+  page.features.set(feature.id, feature);
+  if (page !== activePage()) { updatePageCounts(); persist(); return; }
   if (refresh) refreshSelection();
 }
 
 function pushSource() {
   map.getSource('sel')?.setData({ type: 'FeatureCollection', features: [...selected.values()] });
+  persist();
 }
 
 // ---------------------------------------------------------------- colour palette
@@ -235,6 +436,7 @@ function colorControl(getColor, setColor) {
 function refreshSelection() {
   const features = [...selected.values()];
   pushSource();
+  updatePageCounts();
   $('count').textContent = features.length ? `(${features.length})` : '';
   $('export').disabled = $('clear').disabled = $('apply-all').disabled = !features.length;
 
@@ -320,7 +522,7 @@ $('clear').onclick = () => { selected.clear(); refreshSelection(); };
 $('export').onclick = () => {
   const blob = new Blob([JSON.stringify({ type: 'FeatureCollection', features: [...selected.values()] }, null, 2)],
     { type: 'application/geo+json' });
-  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'selection.geojson' });
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${(activePage().name.replace(/[^\w\-]+/g, '-').replace(/^-+|-+$/g, '') || 'selection')}.geojson` });
   a.click();
   URL.revokeObjectURL(a.href);
 };
@@ -423,16 +625,6 @@ $('route-add').onclick = () => {
 
 const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
 const MAX_IMPORT_FEATURES = 5000;
-const COORD_DEPTH = { Point: 0, MultiPoint: 1, LineString: 1, MultiLineString: 2, Polygon: 2, MultiPolygon: 3 };
-
-function validCoords(c, depth) {
-  if (!Array.isArray(c) || !c.length) return false;
-  if (depth === 0) {
-    return c.length >= 2 && c.slice(0, 2).every(Number.isFinite) && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90;
-  }
-  return c.every(x => validCoords(x, depth - 1));
-}
-
 /** Turn any parsed GeoJSON value into a flat list of plain features (GeometryCollections are split up). */
 function toFeatureList(json) {
   const out = [];
@@ -535,3 +727,6 @@ $('notice-open').onclick = () => notice.showModal();
 let seen = false;
 try { seen = !!localStorage.getItem(NOTICE_KEY); } catch { /* ignore */ }
 if (!seen) notice.showModal();
+
+// Render the restored page's selection list (the map layer is filled once the map has loaded).
+refreshSelection();

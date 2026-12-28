@@ -1,6 +1,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; font: 14px/1.4 system-ui, sans-serif; color: #1c1c1e; }
-body { display: grid; grid-template-columns: 320px 1fr; }
+body { display: grid; grid-template-columns: 320px 1fr; grid-template-rows: auto minmax(0, 1fr); }
+#pages { grid-column: 1 / -1; }
 #map { height: 100%; }
 #panel { padding: 16px; overflow-y: auto; border-right: 1px solid #ddd; background: #fafafa; }
 h1 { font-size: 18px; margin: 0 0 4px; }
@@ -82,3 +83,21 @@ li.sel-row .style { flex-wrap: wrap; row-gap: 4px; }
 .ctl { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #777; }
 .ctl input[type=range] { width: 64px; }
 .w-val { min-width: 28px; }
+
+/* ---- page tabs */
+#pages { display: flex; align-items: flex-end; gap: 4px; padding: 6px 8px 0; background: #ececee; border-bottom: 1px solid #d0d0d4; }
+#page-tabs { display: flex; gap: 2px; overflow-x: auto; flex: 1; min-width: 0; scrollbar-width: thin; }
+.page-tab { display: flex; align-items: center; gap: 4px; padding: 0 6px 0 10px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background: #dcdce0; flex: none; max-width: 220px; }
+.page-tab.on { background: #fff; border-color: #d0d0d4; margin-bottom: -1px; }
+.page-tab .pname { border: 0; background: none; padding: 7px 0; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; font-weight: 500; }
+.page-tab:not(.on) .pname { color: #555; }
+.pcount { font-size: 11px; color: #555; background: #e4e4e6; border-radius: 9px; padding: 0 6px; }
+.pcount:empty { display: none; }
+.pclose { border: 0; background: none; padding: 2px 6px; border-radius: 4px; color: #888; cursor: pointer; font-size: 14px; }
+.pclose:hover:not(:disabled) { background: #0001; color: #000; }
+.pclose:disabled { opacity: .25; cursor: default; }
+.pclose.armed { background: #ff3b30; color: #fff; font-size: 11px; }
+.prename { margin: 4px 0; padding: 3px 6px; width: 140px; font: inherit; border: 1px solid #0a84ff; border-radius: 4px; }
+#page-add { border: 0; background: none; font-size: 18px; padding: 2px 10px 6px; cursor: pointer; color: #555; border-radius: 6px; }
+#page-add:hover:not(:disabled) { background: #0001; }
+#page-add:disabled { opacity: .3; cursor: default; }
