@@ -77,3 +77,8 @@ dialog#notice summary { cursor: pointer; font-weight: 600; }
 dialog#notice .credits { padding-left: 18px; }
 dialog#notice form { text-align: right; margin-top: 12px; }
 button.primary { background: #0a84ff; border-color: #0a84ff; color: #fff; padding: 7px 18px; }
+
+li.sel-row .style { flex-wrap: wrap; row-gap: 4px; }
+.ctl { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #777; }
+.ctl input[type=range] { width: 64px; }
+.w-val { min-width: 28px; }

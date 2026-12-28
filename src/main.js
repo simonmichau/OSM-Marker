@@ -34,7 +34,7 @@ map.addControl(new maplibregl.NavigationControl());
 map.addControl(new maplibregl.ScaleControl());
 
 /** Colour/opacity given to newly added highlights (editable in the panel). */
-const DEFAULTS = { color: '#ff3b30', opacity: 0.9 };
+const DEFAULTS = { color: '#ff3b30', opacity: 0.9, width: 5 };
 
 /** Selected features keyed by "type/id". */
 const selected = new Map();
@@ -43,6 +43,7 @@ map.on('load', () => {
   map.addSource('sel', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   const color = ['coalesce', ['get', 'hl_color'], DEFAULTS.color];
   const op = ['coalesce', ['get', 'hl_opacity'], DEFAULTS.opacity];
+  const w = ['coalesce', ['get', 'hl_width'], DEFAULTS.width];
   map.addSource('preview', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'preview-line', type: 'line', source: 'preview',
     paint: { 'line-color': '#0a84ff', 'line-width': 5, 'line-dasharray': [2, 1.5] },
@@ -50,13 +51,13 @@ map.on('load', () => {
   map.addLayer({ id: 'sel-fill', type: 'fill', source: 'sel', filter: ['==', '$type', 'Polygon'],
     paint: { 'fill-color': color, 'fill-opacity': ['*', op, 0.45] } });
   map.addLayer({ id: 'sel-casing', type: 'line', source: 'sel', filter: ['!=', '$type', 'Point'],
-    paint: { 'line-color': '#fff', 'line-width': 8, 'line-opacity': ['*', op, 0.8] },
+    paint: { 'line-color': '#fff', 'line-width': ['+', w, 3], 'line-opacity': ['*', op, 0.8] },
     layout: { 'line-cap': 'round', 'line-join': 'round' } });
   map.addLayer({ id: 'sel-line', type: 'line', source: 'sel', filter: ['!=', '$type', 'Point'],
-    paint: { 'line-color': color, 'line-width': 5, 'line-opacity': op },
+    paint: { 'line-color': color, 'line-width': w, 'line-opacity': op },
     layout: { 'line-cap': 'round', 'line-join': 'round' } });
   map.addLayer({ id: 'sel-point', type: 'circle', source: 'sel', filter: ['==', '$type', 'Point'],
-    paint: { 'circle-radius': 9, 'circle-color': color, 'circle-opacity': op, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3, 'circle-stroke-opacity': op } });
+    paint: { 'circle-radius': ['max', 4, ['*', w, 1.8]], 'circle-color': color, 'circle-opacity': op, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3, 'circle-stroke-opacity': op } });
 });
 
 map.getCanvas().style.cursor = 'crosshair';
@@ -168,6 +169,7 @@ async function select(c) {
 function addFeature(feature, refresh = true) {
   feature.properties.hl_color ??= DEFAULTS.color;
   feature.properties.hl_opacity ??= DEFAULTS.opacity;
+  feature.properties.hl_width ??= DEFAULTS.width;
   selected.set(feature.id, feature);
   if (refresh) refreshSelection();
 }
@@ -243,7 +245,9 @@ function refreshSelection() {
     const li = document.createElement('li');
     li.classList.add('sel-row');
     li.innerHTML = `<span class="ico"></span><span class="label"><span class="name"></span><span class="sub"></span></span><button class="x" title="Remove">×</button>
-      <span class="style"><span class="dot-slot"></span><input type="range" class="hl-op" min="0.1" max="1" step="0.05" title="Opacity"><span class="op-val"></span></span>`;
+      <span class="style"><span class="dot-slot"></span>
+        <label class="ctl" title="Opacity">Opacity<input type="range" class="hl-op" min="0.1" max="1" step="0.05"><span class="op-val"></span></label>
+        <label class="ctl" title="Line width">Width<input type="range" class="hl-w" min="1" max="16" step="1"><span class="w-val"></span></label></span>`;
     setIcon(li.querySelector('.ico'), iconFor(f), f.properties.osm_type === 'route' ? null : f.properties);
     li.querySelector('.name').textContent = f.properties.name ?? f.properties.ref ?? f.id;
     li.querySelector('.sub').textContent = subLabel(f);
@@ -256,6 +260,10 @@ function refreshSelection() {
     const { dot, palette } = colorControl(() => f.properties.hl_color, hex => { f.properties.hl_color = hex; pushSource(); });
     li.querySelector('.dot-slot').replaceWith(dot);
     op.oninput = () => { f.properties.hl_opacity = Number(op.value); opVal.textContent = Math.round(op.value * 100) + '%'; pushSource(); };
+    const wIn = li.querySelector('.hl-w'), wVal = li.querySelector('.w-val');
+    wIn.value = f.properties.hl_width;
+    wVal.textContent = wIn.value + 'px';
+    wIn.oninput = () => { f.properties.hl_width = Number(wIn.value); wVal.textContent = wIn.value + 'px'; pushSource(); };
     li.querySelector('.style').onclick = ev => ev.stopPropagation();
 
     li.append(palette);
@@ -285,6 +293,10 @@ function iconFor(f) {
 const defOp = $('def-opacity'), defOpVal = $('def-op-val');
 defOp.value = DEFAULTS.opacity;
 defOpVal.textContent = Math.round(DEFAULTS.opacity * 100) + '%';
+const defW = $('def-width'), defWVal = $('def-w-val');
+defW.value = DEFAULTS.width;
+defWVal.textContent = DEFAULTS.width + 'px';
+defW.oninput = () => { DEFAULTS.width = Number(defW.value); defWVal.textContent = defW.value + 'px'; };
 defOp.oninput = () => { DEFAULTS.opacity = Number(defOp.value); defOpVal.textContent = Math.round(defOp.value * 100) + '%'; };
 {
   const { dot, palette } = colorControl(() => DEFAULTS.color, hex => { DEFAULTS.color = hex; });
@@ -292,7 +304,7 @@ defOp.oninput = () => { DEFAULTS.opacity = Number(defOp.value); defOpVal.textCon
   $('def-palette-slot').append(palette);
 }
 $('apply-all').onclick = () => {
-  for (const f of selected.values()) { f.properties.hl_color = DEFAULTS.color; f.properties.hl_opacity = DEFAULTS.opacity; }
+  for (const f of selected.values()) { f.properties.hl_color = DEFAULTS.color; f.properties.hl_opacity = DEFAULTS.opacity; f.properties.hl_width = DEFAULTS.width; }
   refreshSelection();
 };
 
@@ -469,6 +481,7 @@ function importGeoJSON(text) {
     const props = raw.properties && typeof raw.properties === 'object' && !Array.isArray(raw.properties) ? { ...raw.properties } : {};
     if (!(typeof props.hl_color === 'string' && /^#[0-9a-f]{6}$/i.test(props.hl_color))) delete props.hl_color;
     if (!(Number.isFinite(props.hl_opacity) && props.hl_opacity >= 0.1 && props.hl_opacity <= 1)) delete props.hl_opacity;
+    if (!(Number.isFinite(props.hl_width) && props.hl_width >= 1 && props.hl_width <= 16)) delete props.hl_width;
     if (!props.name && !props.ref) props.name = `Imported ${added + 1}`;
 
     addFeature({ type: 'Feature', id, properties: props, geometry: raw.geometry }, false);
