@@ -75,12 +75,29 @@
       <button id="import" title="Import a GeoJSON file or a saved project (or drop one on the map)">Import…</button>
       <input type="file" id="import-file" accept=".geojson,.json,.gz,application/geo+json,application/json,application/gzip" hidden />
       <button id="export" disabled title="Export this page as GeoJSON">Export GeoJSON</button>
+      <button id="present-open" disabled title="Make a picture of the map with a legend, to download or print">Image / print…</button>
       <button id="save-project" title="Save all pages as one compressed project file">Save project</button>
       <button id="clear" disabled>Clear</button>
     </div>
     <p class="footer"><button id="notice-open" class="link">Fair use &amp; credits</button></p>
   </aside>
   <div id="map"></div>
+
+  <dialog id="present" aria-labelledby="present-title">
+    <h2 id="present-title">Image / print</h2>
+    <div class="present-opts">
+      <label>Title <input id="present-heading" type="text" maxlength="80"></label>
+      <label><input id="present-legend" type="checkbox" checked> Legend</label>
+      <label><input id="present-notes" type="checkbox" checked> Notes in legend</label>
+    </div>
+    <p class="present-note" id="present-status">Preparing…</p>
+    <img id="present-img" alt="Preview of the exported picture">
+    <div class="present-actions">
+      <button id="present-print" disabled>Print / save as PDF</button>
+      <button id="present-png" class="primary" disabled>Download PNG</button>
+      <button id="present-close">Close</button>
+    </div>
+  </dialog>
 
   <dialog id="notice" aria-labelledby="notice-title">
     <h2 id="notice-title">Please use responsibly</h2>

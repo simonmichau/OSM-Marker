@@ -5,6 +5,7 @@ import { searchPlaces } from './search.js';
 import { iconForTags, loadIcons } from './icons.js';
 import { COORD_DEPTH, validCoords } from './geo.js';
 import { openStore, featureKey } from './store.js';
+import { composeImage } from './present.js';
 
 const $ = id => document.getElementById(id);
 const statusEl = $('status');
@@ -797,7 +798,7 @@ function refreshSelection() {
   $('count').textContent = features.length ? `(${features.length})` : '';
   updateHistoryButtons();
   updateVisibilityButton();
-  $('export').disabled = $('clear').disabled = $('apply-all').disabled = !features.length;
+  $('present-open').disabled = $('export').disabled = $('clear').disabled = $('apply-all').disabled = !features.length;
 
   const ul = $('selected');
   ul.replaceChildren();
@@ -980,6 +981,88 @@ function download(blob, filename) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
 }
+
+// ---------------------------------------------------------------- image / print
+const presentDlg = $('present');
+let presentMap = null, presentCanvas = null, presentUrl = null;
+
+function legendItems(withNotes) {
+  return [...selected.values()].filter(isShown).map(f => { // hidden highlights are not on the map, so not in the legend
+    const p = f.properties, t = f.geometry.type;
+    const note = (p.hl_note ?? '').trim();
+    return {
+      name: p.name ?? p.ref ?? 'Unnamed',
+      note: withNotes && note && noteMode(p) !== 'hidden' ? note : '',
+      color: p.hl_color ?? DEFAULTS.color, opacity: p.hl_opacity ?? DEFAULTS.opacity,
+      kind: t.includes('Polygon') ? 'area' : t.includes('Line') ? 'line' : 'point',
+    };
+  });
+}
+
+/** Copy the map's current frame. WebGL clears its buffer after each frame, so copy inside the render event. */
+async function captureMap() {
+  if (!map.loaded()) await new Promise(r => map.once('idle', r));
+  return new Promise(resolve => {
+    map.once('render', () => {
+      const c = document.createElement('canvas');
+      c.width = map.getCanvas().width; c.height = map.getCanvas().height;
+      c.getContext('2d').drawImage(map.getCanvas(), 0, 0);
+      resolve({ canvas: c, scale: c.width / map.getContainer().clientWidth });
+    });
+    map.triggerRepaint();
+  });
+}
+
+let presentSeq = 0;
+function renderPresent() {
+  if (!presentMap) return;
+  const seq = ++presentSeq; // PNG encoding is async: ignore results of superseded renders
+  const canvas = presentCanvas = composeImage({
+    map: presentMap.canvas, scale: presentMap.scale, title: $('present-heading').value.trim(),
+    items: legendItems($('present-notes').checked), legend: $('present-legend').checked,
+    date: new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }),
+  });
+  canvas.toBlob(b => {
+    if (!b || seq !== presentSeq) return;
+    if (presentUrl) URL.revokeObjectURL(presentUrl);
+    presentUrl = URL.createObjectURL(b);
+    $('present-img').src = presentUrl;
+    $('present-status').textContent = `${canvas.width} × ${canvas.height} px · shows the map as currently framed`;
+    $('present-png').disabled = $('present-print').disabled = false;
+  }, 'image/png');
+}
+
+$('present-open').onclick = async () => {
+  $('present-heading').value = activePage().name;
+  $('present-status').textContent = 'Preparing…';
+  $('present-png').disabled = $('present-print').disabled = true;
+  presentDlg.showModal();
+  presentMap = await captureMap();
+  renderPresent();
+};
+for (const id of ['present-legend', 'present-notes']) $(id).onchange = renderPresent;
+$('present-notes').disabled = false;
+$('present-legend').addEventListener('change', () => { $('present-notes').disabled = !$('present-legend').checked; });
+let presentTimer;
+$('present-heading').oninput = () => { clearTimeout(presentTimer); presentTimer = setTimeout(renderPresent, 250); };
+$('present-close').onclick = () => presentDlg.close();
+presentDlg.addEventListener('close', () => { presentMap = presentCanvas = null; $('present-img').removeAttribute('src'); if (presentUrl) { URL.revokeObjectURL(presentUrl); presentUrl = null; } });
+$('present-png').onclick = () => presentCanvas?.toBlob(b => b && download(b, `${safeName($('present-heading').value || activePage().name, 'map')}.png`), 'image/png');
+$('present-print').onclick = () => {
+  if (!presentUrl) return;
+  const landscape = presentCanvas.width > presentCanvas.height;
+  const f = document.createElement('iframe');
+  f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  f.srcdoc = `<!doctype html><style>@page{size:${landscape ? 'landscape' : 'portrait'};margin:8mm}html,body{margin:0}img{display:block;max-width:100%;max-height:100vh;margin:0 auto}</style><img src="${presentUrl}">`;
+  f.onload = () => {
+    f.contentDocument.title = $('present-heading').value || activePage().name;
+    const img = f.contentDocument.images[0];
+    const go = () => { f.contentWindow.focus(); f.contentWindow.print(); };
+    img.complete ? go() : (img.onload = go);
+    setTimeout(() => f.remove(), 120_000);
+  };
+  document.body.append(f);
+};
 
 // Written feature by feature, so a huge page never has to exist as one giant string.
 $('export').onclick = () => {
