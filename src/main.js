@@ -2,20 +2,12 @@ import maplibregl from 'https://esm.sh/maplibre-gl@5.6.0';
 import { findCandidates, fetchGeometry, fetchStreet, CATEGORIES, categoryOfTags, iconOf } from './osm.js';
 import { route } from './routing.js';
 import { iconForTags, loadIcons } from './icons.js';
+import { COORD_DEPTH, validCoords } from './geo.js';
+import { openStore, featureKey } from './store.js';
 
 const $ = id => document.getElementById(id);
 const statusEl = $('status');
 const setStatus = (msg, err = false) => { statusEl.textContent = msg; statusEl.className = err ? 'error' : ''; };
-
-const COORD_DEPTH = { Point: 0, MultiPoint: 1, LineString: 1, MultiLineString: 2, Polygon: 2, MultiPolygon: 3 };
-
-function validCoords(c, depth) {
-  if (!Array.isArray(c) || !c.length) return false;
-  if (depth === 0) {
-    return c.length >= 2 && c.slice(0, 2).every(Number.isFinite) && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90;
-  }
-  return c.every(x => validCoords(x, depth - 1));
-}
 
 /**
  * Put an icon in `el`: instantly a Font Awesome fallback, then — if the OSM tags match an iD preset —
@@ -49,45 +41,95 @@ let selected = new Map();
 const activePage = () => pages.find(p => p.id === activeId);
 const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
-function loadPages() {
-  try {
-    const data = JSON.parse(localStorage.getItem(PAGES_KEY) ?? 'null');
-    if (data?.v !== 1 || !Array.isArray(data.pages) || !data.pages.length) return false;
-    for (const raw of data.pages.slice(0, MAX_PAGES)) {
-      const features = new Map();
-      (Array.isArray(raw.features) ? raw.features : []).forEach((f, i) => {
-        const d = COORD_DEPTH[f?.geometry?.type];
-        if (f?.type !== 'Feature' || d === undefined || !validCoords(f.geometry.coordinates, d)) return;
-        f.properties = f.properties && typeof f.properties === 'object' ? f.properties : {};
-        features.set(String(f.id ?? `restored:${i}`), { ...f, id: String(f.id ?? `restored:${i}`) });
-      });
-      const v = raw.view;
-      const view = Array.isArray(v?.center) && v.center.every(Number.isFinite) && Number.isFinite(v.zoom)
-        ? { center: v.center, zoom: v.zoom } : null;
-      pages.push({ id: String(raw.id ?? newId()), name: String(raw.name ?? 'Project').slice(0, 40) || 'Project', features, view });
-    }
-    activeId = pages.some(p => p.id === data.active) ? data.active : pages[0].id;
-    return pages.length > 0;
-  } catch { pages = []; return false; }
+const store = await openStore();
+if (!store) setStatus('Browser storage is unavailable, so your projects will not be saved. Export your work to keep it.', true);
+
+/** Turn stored/legacy page records into live pages, dropping anything malformed. */
+function buildPages(rawPages, featuresOf, active) {
+  for (const raw of rawPages.slice(0, MAX_PAGES)) {
+    const features = new Map();
+    featuresOf(raw).forEach((f, i) => {
+      const d = COORD_DEPTH[f?.geometry?.type];
+      if (f?.type !== 'Feature' || d === undefined || !validCoords(f.geometry.coordinates, d)) return;
+      f.properties = f.properties && typeof f.properties === 'object' ? f.properties : {};
+      features.set(String(f.id ?? `restored:${i}`), { ...f, id: String(f.id ?? `restored:${i}`) });
+    });
+    const v = raw.view;
+    const view = Array.isArray(v?.center) && v.center.every(Number.isFinite) && Number.isFinite(v.zoom)
+      ? { center: v.center, zoom: v.zoom } : null;
+    pages.push({ id: String(raw.id ?? newId()), name: String(raw.name ?? 'Project').slice(0, 40) || 'Project', features, view });
+  }
+  activeId = pages.some(p => p.id === active) ? active : pages[0]?.id;
+  return pages.length > 0;
 }
 
-if (!loadPages()) {
+/** What was last written, so a save only rewrites highlights that actually changed. */
+const savedProps = new WeakMap();
+let savedKeys = new Set();
+let legacyPending = false; // pages came from the old localStorage format and must be written once
+
+async function loadPages() {
+  try {
+    const st = await store?.load();
+    if (st && Array.isArray(st.meta?.pages)) {
+      const inOrder = raw => {
+        const list = st.features.get(raw.id) ?? [], rank = new Map((raw.order ?? []).map((id, i) => [String(id), i]));
+        return list.sort((a, b) => (rank.get(String(a.id)) ?? 1e9) - (rank.get(String(b.id)) ?? 1e9));
+      };
+      if (buildPages(st.meta.pages, inOrder, st.meta.active)) {
+        for (const p of pages) for (const f of p.features.values()) savedProps.set(f, JSON.stringify(f.properties));
+        savedKeys = new Set(pages.flatMap(p => [...p.features.keys()].map(id => featureKey(p.id, id))));
+        return true;
+      }
+      pages = [];
+    }
+  } catch { pages = []; }
+  // One-time migration from the old localStorage format.
+  try {
+    const data = JSON.parse(localStorage.getItem(PAGES_KEY) ?? 'null');
+    if (data?.v === 1 && Array.isArray(data.pages) && data.pages.length && buildPages(data.pages, raw => (Array.isArray(raw.features) ? raw.features : []), data.active)) {
+      legacyPending = true;
+      return true;
+    }
+  } catch { pages = []; }
+  return false;
+}
+
+if (!(await loadPages())) {
   pages = [{ id: newId(), name: 'Project 1', features: new Map(), view: null }];
   activeId = pages[0].id;
 }
 selected = activePage().features;
 
-let saveTimer, saveWarned = false;
-function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 300); }
-function persistNow() {
+let saveTimer, saveWarned = false, saving = false, saveAgain = false;
+function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 400); }
+async function persistNow() {
   clearTimeout(saveTimer);
-  const data = {
-    v: 1, active: activeId,
-    pages: pages.map(p => ({ id: p.id, name: p.name, view: p.view, features: [...p.features.values()] })),
-  };
-  try { localStorage.setItem(PAGES_KEY, JSON.stringify(data)); saveWarned = false; }
-  catch {
+  if (!store) return;
+  if (saving) { saveAgain = true; return; }
+  saving = true;
+  try {
+    const meta = { v: 2, active: activeId, pages: pages.map(p => ({ id: p.id, name: p.name, view: p.view, order: [...p.features.keys()] })) };
+    const put = [], sigs = [], keys = new Set();
+    for (const p of pages) {
+      for (const f of p.features.values()) {
+        const key = featureKey(p.id, f.id);
+        keys.add(key);
+        const sig = JSON.stringify(f.properties);
+        if (savedProps.get(f) !== sig) { put.push([key, { pageId: p.id, feature: f }]); sigs.push([f, sig]); }
+      }
+    }
+    const del = [...savedKeys].filter(k => !keys.has(k));
+    await store.save(meta, put, del);
+    for (const [f, sig] of sigs) savedProps.set(f, sig);
+    savedKeys = keys;
+    saveWarned = false;
+    if (legacyPending) { legacyPending = false; try { localStorage.removeItem(PAGES_KEY); } catch { /* ignore */ } }
+  } catch {
     if (!saveWarned) { saveWarned = true; setStatus('Could not save your projects in this browser (storage full?). Export your work to keep it.', true); }
+  } finally {
+    saving = false;
+    if (saveAgain) { saveAgain = false; persist(); }
   }
 }
 window.addEventListener('pagehide', persistNow);
@@ -396,8 +438,23 @@ function addFeature(feature, refresh = true, page = activePage()) {
   if (refresh) refreshSelection();
 }
 
+// Re-sending big geometry to the map costs time proportional to its size, so updates are spaced by how long the
+// last one took (dragging a slider over a huge project skips intermediate frames instead of queueing them).
+let pushTimer = null, lastPushCost = 0, lastPushEnd = 0;
+function pushSelToMap() {
+  if (pushTimer) return;
+  const wait = Math.max(0, lastPushEnd + lastPushCost * 2 - performance.now());
+  pushTimer = setTimeout(() => {
+    pushTimer = null;
+    const t = performance.now();
+    map.getSource('sel')?.setData({ type: 'FeatureCollection', features: [...selected.values()] });
+    lastPushEnd = performance.now();
+    lastPushCost = lastPushEnd - t;
+  }, wait);
+}
+
 function pushSource() {
-  map.getSource('sel')?.setData({ type: 'FeatureCollection', features: [...selected.values()] });
+  pushSelToMap();
   map.getSource('notes')?.setData(notesCollection());
   hasHoverNotes = [...selected.values()].some(f => f.properties.hl_note?.trim() && noteMode(f.properties) === 'hover');
   if (!hasHoverNotes) hideHover();
@@ -717,12 +774,65 @@ function zoomTo(f) {
 }
 
 $('clear').onclick = () => { selected.clear(); refreshSelection(); };
-$('export').onclick = () => {
-  const blob = new Blob([JSON.stringify({ type: 'FeatureCollection', features: [...selected.values()] }, null, 2)],
-    { type: 'application/geo+json' });
-  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${(activePage().name.replace(/[^\w\-]+/g, '-').replace(/^-+|-+$/g, '') || 'selection')}.geojson` });
+const safeName = (name, fallback) => name.replace(/[^\w\-]+/g, '-').replace(/^-+|-+$/g, '') || fallback;
+function download(blob, filename) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: filename });
   a.click();
-  URL.revokeObjectURL(a.href);
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+
+// Written feature by feature, so a huge page never has to exist as one giant string.
+$('export').onclick = () => {
+  const parts = ['{"type":"FeatureCollection","features":[\n'];
+  let first = true;
+  for (const f of selected.values()) { parts.push((first ? '' : ',\n') + JSON.stringify(f)); first = false; }
+  parts.push('\n]}');
+  download(new Blob(parts, { type: 'application/geo+json' }), `${safeName(activePage().name, 'selection')}.geojson`);
+};
+
+/** Save every page (names, views, highlights, notes) as one gzip-compressed JSON project file. */
+let saving_project = false;
+$('save-project').onclick = async () => {
+  if (saving_project) return;
+  if (typeof CompressionStream === 'undefined') { setStatus('This browser cannot compress files; use Export GeoJSON per page instead.', true); return; }
+  saving_project = true;
+  $('save-project').disabled = true;
+  try {
+    activePage().view = currentView();
+    const enc = new TextEncoder();
+    let lastYield = performance.now();
+    async function* chunks() {
+      yield `{"format":"osm-picker-project","version":1,"active":${pages.findIndex(p => p.id === activeId)},"pages":[`;
+      let pi = 0;
+      for (const p of pages) {
+        setStatus(`Compressing page ${++pi} of ${pages.length}…`);
+        yield `${pi > 1 ? ',' : ''}\n{"name":${JSON.stringify(p.name)},"view":${JSON.stringify(p.view)},"features":[`;
+        let first = true;
+        for (const f of p.features.values()) {
+          yield (first ? '\n' : ',\n') + JSON.stringify(f);
+          first = false;
+          if (performance.now() - lastYield > 30) { await new Promise(r => setTimeout(r, 0)); lastYield = performance.now(); } // stay responsive
+        }
+        yield '\n]}';
+      }
+      yield '\n]}';
+    }
+    const it = chunks();
+    const source = new ReadableStream({
+      async pull(controller) {
+        const { value, done } = await it.next();
+        if (done) controller.close(); else controller.enqueue(enc.encode(value));
+      },
+    });
+    const blob = await new Response(source.pipeThrough(new CompressionStream('gzip'))).blob();
+    download(blob, `osm-picker-${new Date().toISOString().slice(0, 10)}.json.gz`);
+    setStatus(`Saved project: ${pages.length} page(s), ${(blob.size / 1048576).toFixed(1)} MB compressed.`);
+  } catch (err) {
+    setStatus(`Could not save the project: ${err.message}`, true);
+  } finally {
+    saving_project = false;
+    $('save-project').disabled = false;
+  }
 };
 
 // ---------------------------------------------------------------- route mode
@@ -1024,84 +1134,111 @@ function updateDraw() {
 
 // ---------------------------------------------------------------- import
 
-const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
-const MAX_IMPORT_FEATURES = 5000;
-/** Turn any parsed GeoJSON value into a flat list of plain features (GeometryCollections are split up). */
-function toFeatureList(json) {
-  const out = [];
-  const addGeometry = (g, props, id) => {
-    if (g?.type === 'GeometryCollection' && Array.isArray(g.geometries)) {
-      g.geometries.forEach((sub, i) => addGeometry(sub, props, id == null ? null : `${id}#${i}`));
-    } else {
-      out.push({ type: 'Feature', id, properties: props, geometry: g });
-    }
-  };
-  const walk = v => {
-    if (v?.type === 'FeatureCollection' && Array.isArray(v.features)) v.features.forEach(walk);
-    else if (v?.type === 'Feature') addGeometry(v.geometry, v.properties, v.id);
-    else if (v?.type in COORD_DEPTH || v?.type === 'GeometryCollection') addGeometry(v, null, null);
-  };
-  walk(json);
-  return out;
+// Parsing runs in a Web Worker (src/import-worker.js) so large files don't freeze the page.
+const MAX_IMPORT_BYTES = 500 * 1024 * 1024; // browsers cannot parse much more than this as one JSON string
+let importing = false;
+
+/** Copy of imported properties with our own hl_* keys validated (untrusted input). */
+function cleanProps(raw, fallbackName) {
+  const props = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  if (!(typeof props.hl_color === 'string' && /^#[0-9a-f]{6}$/i.test(props.hl_color))) delete props.hl_color;
+  if (!(Number.isFinite(props.hl_opacity) && props.hl_opacity >= 0.1 && props.hl_opacity <= 1)) delete props.hl_opacity;
+  if (!(Number.isFinite(props.hl_width) && props.hl_width >= 1 && props.hl_width <= 16)) delete props.hl_width;
+  if (typeof props.hl_note !== 'string' || !props.hl_note.trim()) delete props.hl_note;
+  else props.hl_note = props.hl_note.slice(0, NOTE_MAX);
+  if (typeof props.hl_note_show !== 'boolean') delete props.hl_note_show;
+  if (!NOTE_MODES.includes(props.hl_note_mode)) delete props.hl_note_mode;
+  if (!props.name && !props.ref) props.name = fallbackName;
+  return props;
 }
 
-/**
- * Import GeoJSON text into the selection (merging; features whose id is already selected are skipped).
- * Returns a human-readable summary.
- */
-function importGeoJSON(text) {
-  let json;
-  try { json = JSON.parse(text); } catch { throw new Error('not valid JSON'); }
-  const crs = json?.crs?.properties?.name;
-  if (crs && !/CRS84|4326/i.test(crs)) throw new Error(`unsupported coordinate system (${crs}); GeoJSON must be WGS84`);
-
-  const list = toFeatureList(json);
-  if (!list.length) throw new Error('no GeoJSON features found');
-  if (list.length > MAX_IMPORT_FEATURES) throw new Error(`too many features (${list.length}, max ${MAX_IMPORT_FEATURES})`);
-
+/** Add features the worker has already validated to the active page. Returns a human-readable summary. */
+function applyImport({ features, invalid, bbox }) {
   const stamp = Date.now();
-  let added = 0, duplicates = 0, invalid = 0;
-  const bounds = new maplibregl.LngLatBounds();
-  const walkBounds = c => typeof c[0] === 'number' ? bounds.extend(c) : c.forEach(walkBounds);
-
-  list.forEach((raw, i) => {
-    const depth = COORD_DEPTH[raw.geometry?.type];
-    if (depth === undefined || !validCoords(raw.geometry.coordinates, depth)) { invalid++; return; }
-
+  let added = 0, duplicates = 0;
+  features.forEach((raw, i) => {
     const id = raw.id != null && raw.id !== '' ? String(raw.id) : `import:${stamp}:${i}`;
     if (selected.has(id)) { duplicates++; return; }
 
-    const props = raw.properties && typeof raw.properties === 'object' && !Array.isArray(raw.properties) ? { ...raw.properties } : {};
-    if (!(typeof props.hl_color === 'string' && /^#[0-9a-f]{6}$/i.test(props.hl_color))) delete props.hl_color;
-    if (!(Number.isFinite(props.hl_opacity) && props.hl_opacity >= 0.1 && props.hl_opacity <= 1)) delete props.hl_opacity;
-    if (!(Number.isFinite(props.hl_width) && props.hl_width >= 1 && props.hl_width <= 16)) delete props.hl_width;
-    if (typeof props.hl_note !== 'string' || !props.hl_note.trim()) delete props.hl_note;
-    else props.hl_note = props.hl_note.slice(0, NOTE_MAX);
-    if (typeof props.hl_note_show !== 'boolean') delete props.hl_note_show;
-    if (!NOTE_MODES.includes(props.hl_note_mode)) delete props.hl_note_mode;
-    if (!props.name && !props.ref) props.name = `Imported ${added + 1}`;
+    const props = cleanProps(raw.properties, `Imported ${added + 1}`);
 
     addFeature({ type: 'Feature', id, properties: props, geometry: raw.geometry }, false);
-    walkBounds(raw.geometry.coordinates);
     added++;
   });
 
   refreshSelection();
-  if (added && !bounds.isEmpty()) map.fitBounds(bounds, { padding: 80, maxZoom: 17 });
+  if (added && bbox.every(Number.isFinite)) map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], { padding: 80, maxZoom: 17 });
   const parts = [`Imported ${added} feature(s)`];
   if (duplicates) parts.push(`${duplicates} already selected`);
   if (invalid) parts.push(`${invalid} invalid skipped`);
   return { message: parts.join(' · '), added };
 }
 
+/** Add every page of a saved project as NEW pages (existing pages are never touched). */
+function applyProject({ pages: incoming, active }) {
+  const room = MAX_PAGES - pages.length;
+  if (room <= 0) throw new Error(`already at the maximum of ${MAX_PAGES} pages`);
+  const take = incoming.slice(0, room);
+  const created = [];
+  for (const raw of take) {
+    let name = String(raw.name ?? 'Imported').slice(0, 40) || 'Imported';
+    for (let n = 2; pages.some(p => p.name === name); n++) name = `${String(raw.name ?? 'Imported').slice(0, 34)} (${n})`;
+    const v = raw.view;
+    const view = Array.isArray(v?.center) && v.center.every(Number.isFinite) && Number.isFinite(v.zoom) ? { center: v.center, zoom: v.zoom } : null;
+    const features = new Map();
+    raw.features.forEach((f, i) => {
+      let id = f.id != null && f.id !== '' ? String(f.id) : `import:${i}`;
+      while (features.has(id)) id += '*';
+      const props = cleanProps(f.properties, `Imported ${i + 1}`);
+      props.hl_color ??= DEFAULTS.color; props.hl_opacity ??= DEFAULTS.opacity; props.hl_width ??= DEFAULTS.width;
+      features.set(id, { type: 'Feature', id, properties: props, geometry: f.geometry });
+    });
+    const page = { id: newId(), name, features, view };
+    pages.push(page);
+    created.push(page);
+  }
+  const target = created[Math.min(Math.max(active, 0), created.length - 1)];
+  switchTo(target.id);
+  renderPages();
+  persist();
+  const skipped = incoming.length - take.length;
+  const total = created.reduce((n, p) => n + p.features.size, 0);
+  return { message: `Imported ${created.length} page(s) · ${total} feature(s)${skipped ? ` · ${skipped} page(s) skipped (page limit)` : ''}`, added: total };
+}
+
+function parseInWorker(file) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./import-worker.js', import.meta.url), { type: 'module' });
+    const done = fn => v => { worker.terminate(); fn(v); };
+    worker.onmessage = ({ data }) => {
+      if (data.type === 'progress') setStatus(data.text);
+      else if (data.type === 'done') done(resolve)(data);
+      else done(reject)(new Error(data.message));
+    };
+    worker.onerror = ev => done(reject)(new Error(ev.message || 'could not read the file'));
+    worker.postMessage(file);
+  });
+}
+
 async function importFile(file) {
   if (!file) return;
+  if (importing) { setStatus('An import is already running.', true); return; }
   if (file.size > MAX_IMPORT_BYTES) { setStatus(`Import failed: file too large (max ${MAX_IMPORT_BYTES / 1048576} MB)`, true); return; }
+  importing = true;
+  $('import').disabled = true;
+  const page = activePage();
   try {
-    const { message, added } = importGeoJSON(await file.text());
+    const result = await parseInWorker(file);
+    if (!result.project && page !== activePage()) throw new Error('you switched pages while the file was loading; please import again');
+    setStatus('Adding to the map…');
+    await new Promise(r => setTimeout(r, 0)); // let the status paint before the heavy synchronous part
+    const { message, added } = result.project ? applyProject(result.project) : applyImport(result);
     setStatus(message, !added);
   } catch (err) {
     setStatus(`Import failed: ${err.message}`, true);
+  } finally {
+    importing = false;
+    $('import').disabled = false;
   }
 }
 

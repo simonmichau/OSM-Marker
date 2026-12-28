@@ -66,9 +66,10 @@
     </div>
     <ul id="selected" class="list"><li class="empty">Nothing selected</li></ul>
     <div class="actions">
-      <button id="import" title="Import a GeoJSON file (or drop one on the map)">Import…</button>
-      <input type="file" id="import-file" accept=".geojson,.json,application/geo+json,application/json" hidden />
-      <button id="export" disabled>Export GeoJSON</button>
+      <button id="import" title="Import a GeoJSON file or a saved project (or drop one on the map)">Import…</button>
+      <input type="file" id="import-file" accept=".geojson,.json,.gz,application/geo+json,application/json,application/gzip" hidden />
+      <button id="export" disabled title="Export this page as GeoJSON">Export GeoJSON</button>
+      <button id="save-project" title="Save all pages as one compressed project file">Save project</button>
       <button id="clear" disabled>Clear</button>
     </div>
     <p class="footer"><button id="notice-open" class="link">Fair use &amp; credits</button></p>
