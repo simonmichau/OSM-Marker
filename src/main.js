@@ -487,13 +487,14 @@ function addFeature(feature, refresh = true, page = activePage()) {
 // Re-sending big geometry to the map costs time proportional to its size, so updates are spaced by how long the
 // last one took (dragging a slider over a huge project skips intermediate frames instead of queueing them).
 let pushTimer = null, lastPushCost = 0, lastPushEnd = 0;
+const isShown = f => !f.properties.hl_hidden; // hidden highlights stay in the list and exports but are not drawn
 function pushSelToMap() {
   if (pushTimer) return;
   const wait = Math.max(0, lastPushEnd + lastPushCost * 2 - performance.now());
   pushTimer = setTimeout(() => {
     pushTimer = null;
     const t = performance.now();
-    map.getSource('sel')?.setData({ type: 'FeatureCollection', features: [...selected.values()] });
+    map.getSource('sel')?.setData({ type: 'FeatureCollection', features: [...selected.values()].filter(isShown) });
     lastPushEnd = performance.now();
     lastPushCost = lastPushEnd - t;
   }, wait);
@@ -502,7 +503,7 @@ function pushSelToMap() {
 function pushSource() {
   pushSelToMap();
   map.getSource('notes')?.setData(notesCollection());
-  hasHoverNotes = [...selected.values()].some(f => f.properties.hl_note?.trim() && noteMode(f.properties) === 'hover');
+  hasHoverNotes = [...selected.values()].some(f => isShown(f) && f.properties.hl_note?.trim() && noteMode(f.properties) === 'hover');
   if (!hasHoverNotes) hideHover();
   persist();
 }
@@ -562,7 +563,7 @@ function notesCollection() {
   const features = [];
   for (const f of selected.values()) {
     const note = (f.properties.hl_note ?? '').trim();
-    if (!note || noteMode(f.properties) !== 'always') continue;
+    if (!note || !isShown(f) || noteMode(f.properties) !== 'always') continue;
     const pt = labelPoint(f);
     if (!pt) continue;
     const lines = note.split('\n'), first = lines[0];
@@ -715,12 +716,87 @@ function colorControl(getColor, setColor) {
 
 const expanded = new Set(); // ids of rows whose properties are shown
 
+// ---------------------------------------------------------------- ordering
+// List order is also draw order: rows lower in the list are drawn on top of the ones above.
+
+/** Move one highlight to a new place in the page's order. `ref`/`after` give the neighbour to drop next to. */
+function reorder(id, ref, after) {
+  if (id === ref) return;
+  const before = [...selected.values()];
+  const order = before.slice();
+  const from = order.findIndex(f => f.id === id);
+  if (from < 0) return;
+  const [moving] = order.splice(from, 1);
+  const at = order.findIndex(f => f.id === ref);
+  if (at < 0) return;
+  order.splice(at + (after ? 1 : 0), 0, moving);
+  if (order.every((f, i) => f === before[i])) return; // dropped where it already was
+  checkpoint(`Reorder ${moving.properties.name ?? 'highlight'}`);
+  selected.clear();
+  for (const f of order) selected.set(f.id, f);
+  refreshSelection();
+}
+
+function moveBy(id, delta) {
+  const order = [...selected.values()], i = order.findIndex(f => f.id === id), j = i + delta;
+  if (i < 0 || j < 0 || j >= order.length) return;
+  reorder(id, order[j].id, delta > 0);
+}
+
+let dragId = null;
+/** Drag-and-drop reordering, started from the row's grip so sliders and text fields keep working. */
+function wireReorder(li, f) {
+  const grip = li.querySelector('.grip');
+  grip.onmousedown = () => { li.draggable = true; };
+  grip.onclick = ev => ev.stopPropagation();
+  li.addEventListener('dragstart', ev => {
+    if (!li.draggable) return;
+    dragId = f.id;
+    ev.dataTransfer.effectAllowed = 'move';
+    ev.dataTransfer.setData('text/plain', String(f.id));
+    li.classList.add('dragging');
+  });
+  li.addEventListener('dragend', () => {
+    li.draggable = false; dragId = null;
+    document.querySelectorAll('#selected .dragging, #selected .drop-before, #selected .drop-after').forEach(e => e.classList.remove('dragging', 'drop-before', 'drop-after'));
+  });
+  li.addEventListener('dragover', ev => {
+    if (dragId == null) return;
+    ev.preventDefault();
+    const r = li.getBoundingClientRect(), after = ev.clientY > r.top + r.height / 2;
+    li.classList.toggle('drop-after', after);
+    li.classList.toggle('drop-before', !after);
+  });
+  li.addEventListener('dragleave', () => li.classList.remove('drop-before', 'drop-after'));
+  li.addEventListener('drop', ev => {
+    if (dragId == null) return;
+    ev.preventDefault();
+    reorder(dragId, f.id, li.classList.contains('drop-after'));
+  });
+}
+
+/** One button hides everything, or shows everything again when nothing is visible. */
+function updateVisibilityButton() {
+  const all = [...selected.values()], btn = $('toggle-all');
+  btn.disabled = !all.length;
+  const anyShown = all.some(isShown);
+  btn.firstElementChild.className = `fa-solid ${anyShown ? 'fa-eye-slash' : 'fa-eye'}`;
+  btn.title = anyShown ? 'Hide all highlights on the map' : 'Show all highlights on the map';
+}
+$('toggle-all').onclick = () => {
+  const all = [...selected.values()], hide = all.some(isShown);
+  checkpoint(hide ? 'Hide all' : 'Show all');
+  for (const f of all) { if (hide) f.properties.hl_hidden = true; else delete f.properties.hl_hidden; }
+  refreshSelection();
+};
+
 function refreshSelection() {
   const features = [...selected.values()];
   pushSource();
   updatePageCounts();
   $('count').textContent = features.length ? `(${features.length})` : '';
   updateHistoryButtons();
+  updateVisibilityButton();
   $('export').disabled = $('clear').disabled = $('apply-all').disabled = !features.length;
 
   const ul = $('selected');
@@ -729,7 +805,7 @@ function refreshSelection() {
   for (const f of features) {
     const li = document.createElement('li');
     li.classList.add('sel-row');
-    li.innerHTML = `<span class="ico"></span><span class="label"><span class="name"></span><span class="sub"></span></span><button class="x" title="Remove">×</button>
+    li.innerHTML = `<span class="grip" title="Drag to reorder (lower rows are drawn on top)" aria-hidden="true"><i class="fa-solid fa-grip-vertical"></i></span><span class="ico"></span><span class="label"><span class="name"></span><span class="sub"></span></span><button class="eye" aria-label="Toggle visibility"><i class="fa-solid"></i></button><button class="x" title="Remove">×</button>
       <div class="details"><span class="style"><span class="dot-slot"></span>
         <label class="ctl" title="Opacity">Opacity<input type="range" class="hl-op" min="0.1" max="1" step="0.05"><span class="op-val"></span></label>
         <label class="ctl" title="Line width">Width<input type="range" class="hl-w" min="1" max="16" step="1"><span class="w-val"></span></label></span></div>`;
@@ -737,6 +813,14 @@ function refreshSelection() {
     setIcon(li.querySelector('.ico'), iconFor(f), ['route', 'shape'].includes(f.properties.osm_type) ? null : f.properties);
     li.querySelector('.name').textContent = f.properties.name ?? f.properties.ref ?? f.id;
     li.querySelector('.sub').textContent = subLabel(f);
+    const shown = isShown(f);
+    li.classList.toggle('hidden', !shown);
+    const eye = li.querySelector('.eye');
+    eye.title = shown ? 'Hide on the map' : 'Show on the map';
+    eye.setAttribute('aria-pressed', !shown);
+    eye.firstElementChild.classList.add(shown ? 'fa-eye' : 'fa-eye-slash');
+    eye.onclick = ev => { ev.stopPropagation(); checkpoint(`${shown ? 'Hide' : 'Show'} ${f.properties.name ?? 'highlight'}`); if (shown) f.properties.hl_hidden = true; else delete f.properties.hl_hidden; refreshSelection(); };
+    wireReorder(li, f);
     li.querySelector('.x').onclick = ev => { ev.stopPropagation(); checkpoint(`Remove ${f.properties.name ?? 'highlight'}`); selected.delete(f.id); refreshSelection(); };
 
     const op = li.querySelector('.hl-op'), opVal = li.querySelector('.op-val');
@@ -753,7 +837,12 @@ function refreshSelection() {
     li.querySelector('.style').onclick = ev => ev.stopPropagation();
 
     const details = li.querySelector('.details');
-    details.append(palette, noteSection(f));
+    const mv = document.createElement('div');
+    mv.className = 'move';
+    mv.innerHTML = '<button class="up" title="Move up (drawn further back)"><i class="fa-solid fa-arrow-up"></i> Up</button><button class="down" title="Move down (drawn on top)"><i class="fa-solid fa-arrow-down"></i> Down</button>';
+    mv.querySelector('.up').onclick = () => moveBy(f.id, -1);
+    mv.querySelector('.down').onclick = () => moveBy(f.id, 1);
+    details.append(palette, noteSection(f), mv);
     details.onclick = ev => ev.stopPropagation(); // clicks inside the properties must not collapse the row
     // Properties stay collapsed until the row is clicked.
     const open = expanded.has(f.id);
@@ -1259,6 +1348,7 @@ function cleanProps(raw, fallbackName) {
   else props.hl_note = props.hl_note.slice(0, NOTE_MAX);
   if (typeof props.hl_note_show !== 'boolean') delete props.hl_note_show;
   if (!NOTE_MODES.includes(props.hl_note_mode)) delete props.hl_note_mode;
+  if (props.hl_hidden !== true) delete props.hl_hidden;
   if (!props.name && !props.ref) props.name = fallbackName;
   return props;
 }

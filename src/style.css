@@ -156,3 +156,17 @@ li.sel-row .ico { filter: drop-shadow(0 0 0.6px #0008); }
 #search-results .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #search-results .add { border: 1px solid #bbb; background: #fff; border-radius: 50%; width: 26px; height: 26px; cursor: pointer; flex: none; color: #0a84ff; }
 #search-results .add:hover { background: #0a84ff; color: #fff; }
+
+/* ---- visibility and ordering */
+li.sel-row .grip { color: #aaa; cursor: grab; padding: 0 2px; margin-left: -6px; flex: none; font-size: 12px; }
+li.sel-row .grip:active { cursor: grabbing; }
+li.sel-row .eye { border: 0; background: none; color: #666; cursor: pointer; padding: 2px 4px; flex: none; }
+li.sel-row .eye:hover { color: #000; }
+li.sel-row.hidden .ico, li.sel-row.hidden .label { opacity: .4; }
+li.sel-row.hidden .eye { color: #999; }
+li.sel-row.dragging { opacity: .4; }
+li.sel-row.drop-before { box-shadow: 0 -2px 0 #0a84ff; }
+li.sel-row.drop-after { box-shadow: 0 2px 0 #0a84ff; }
+.move { display: flex; gap: 6px; margin-top: 4px; }
+.move button { border: 1px solid #ccc; background: #fff; border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; }
+.move button:hover { background: #f0f0f0; }
