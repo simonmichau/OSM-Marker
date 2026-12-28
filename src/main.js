@@ -101,6 +101,50 @@ if (!(await loadPages())) {
 }
 selected = activePage().features;
 
+// ---------------------------------------------------------------- undo / redo
+// Each page keeps its own history (not saved). A checkpoint snapshots the page's highlights *before* an edit; geometry
+// is shared between snapshots (it never changes after creation), only the properties are copied.
+
+const HISTORY_MAX = 50;
+const snapshot = page => [...page.features.values()].map(f => ({ ...f, properties: { ...f.properties } }));
+
+/** Call just before changing a page's highlights. Edits with the same `key` in quick succession (a slider drag, typing) share one step. */
+function checkpoint(label, { key = null, page = activePage() } = {}) {
+  const h = (page.history ??= { undo: [], redo: [], key: null, at: 0 });
+  const now = performance.now();
+  if (key && h.key === key && now - h.at < 1200) { h.at = now; return; }
+  h.key = key;
+  h.at = now;
+  h.undo.push({ label, state: snapshot(page) });
+  if (h.undo.length > HISTORY_MAX) h.undo.shift();
+  h.redo.length = 0;
+  if (page === activePage()) updateHistoryButtons();
+}
+
+function updateHistoryButtons() {
+  const h = activePage().history;
+  const undo = document.getElementById('undo'), redo = document.getElementById('redo');
+  if (!undo) return;
+  undo.disabled = !h?.undo.length;
+  redo.disabled = !h?.redo.length;
+  undo.title = h?.undo.length ? `Undo: ${h.undo.at(-1).label} (Ctrl/⌘+Z)` : 'Nothing to undo';
+  redo.title = h?.redo.length ? `Redo: ${h.redo.at(-1).label} (Ctrl/⌘+Shift+Z)` : 'Nothing to redo';
+}
+
+function stepHistory(from, to, verb) {
+  const page = activePage(), h = page.history;
+  const entry = h?.[from].pop();
+  if (!entry) return;
+  h[to].push({ label: entry.label, state: snapshot(page) });
+  h.key = null;
+  page.features.clear();
+  for (const f of entry.state) page.features.set(f.id, f);
+  refreshSelection();
+  setStatus(`${verb}: ${entry.label}`);
+}
+const undo = () => stepHistory('undo', 'redo', 'Undid');
+const redo = () => stepHistory('redo', 'undo', 'Redid');
+
 let saveTimer, saveWarned = false, saving = false, saveAgain = false;
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(persistNow, 400); }
 async function persistNow() {
@@ -433,6 +477,7 @@ function addFeature(feature, refresh = true, page = activePage()) {
   feature.properties.hl_color ??= DEFAULTS.color;
   feature.properties.hl_opacity ??= DEFAULTS.opacity;
   feature.properties.hl_width ??= DEFAULTS.width;
+  if (refresh) checkpoint(`Add ${feature.properties.name ?? 'highlight'}`, { page });
   page.features.set(feature.id, feature);
   if (page !== activePage()) { updatePageCounts(); persist(); return; }
   if (refresh) refreshSelection();
@@ -563,11 +608,12 @@ function noteSection(f) {
   };
   // Update the map only (no list rebuild), so typing keeps focus.
   ta.oninput = () => {
+    checkpoint('Edit note', { key: `note:${f.id}` });
     if (ta.value.trim()) f.properties.hl_note = ta.value; else delete f.properties.hl_note;
     sync();
     pushSource();
   };
-  modeSel.onchange = () => { f.properties.hl_note_mode = modeSel.value; delete f.properties.hl_note_show; pushSource(); };
+  modeSel.onchange = () => { checkpoint('Change note display'); f.properties.hl_note_mode = modeSel.value; delete f.properties.hl_note_show; pushSource(); };
   return wrap;
 }
 
@@ -673,6 +719,7 @@ function refreshSelection() {
   pushSource();
   updatePageCounts();
   $('count').textContent = features.length ? `(${features.length})` : '';
+  updateHistoryButtons();
   $('export').disabled = $('clear').disabled = $('apply-all').disabled = !features.length;
 
   const ul = $('selected');
@@ -689,19 +736,19 @@ function refreshSelection() {
     setIcon(li.querySelector('.ico'), iconFor(f), ['route', 'shape'].includes(f.properties.osm_type) ? null : f.properties);
     li.querySelector('.name').textContent = f.properties.name ?? f.properties.ref ?? f.id;
     li.querySelector('.sub').textContent = subLabel(f);
-    li.querySelector('.x').onclick = ev => { ev.stopPropagation(); selected.delete(f.id); refreshSelection(); };
+    li.querySelector('.x').onclick = ev => { ev.stopPropagation(); checkpoint(`Remove ${f.properties.name ?? 'highlight'}`); selected.delete(f.id); refreshSelection(); };
 
     const op = li.querySelector('.hl-op'), opVal = li.querySelector('.op-val');
     op.value = f.properties.hl_opacity;
     opVal.textContent = Math.round(op.value * 100) + '%';
     // Update the map only (no list rebuild) so dragging a slider keeps focus.
-    const { dot, palette } = colorControl(() => f.properties.hl_color, hex => { f.properties.hl_color = hex; li.style.setProperty('--hl', hex); pushSource(); });
+    const { dot, palette } = colorControl(() => f.properties.hl_color, hex => { checkpoint('Change colour', { key: `col:${f.id}` }); f.properties.hl_color = hex; li.style.setProperty('--hl', hex); pushSource(); });
     li.querySelector('.dot-slot').replaceWith(dot);
-    op.oninput = () => { f.properties.hl_opacity = Number(op.value); opVal.textContent = Math.round(op.value * 100) + '%'; pushSource(); };
+    op.oninput = () => { checkpoint('Change opacity', { key: `op:${f.id}` }); f.properties.hl_opacity = Number(op.value); opVal.textContent = Math.round(op.value * 100) + '%'; pushSource(); };
     const wIn = li.querySelector('.hl-w'), wVal = li.querySelector('.w-val');
     wIn.value = f.properties.hl_width;
     wVal.textContent = wIn.value + 'px';
-    wIn.oninput = () => { f.properties.hl_width = Number(wIn.value); wVal.textContent = wIn.value + 'px'; pushSource(); };
+    wIn.oninput = () => { checkpoint('Change width', { key: `w:${f.id}` }); f.properties.hl_width = Number(wIn.value); wVal.textContent = wIn.value + 'px'; pushSource(); };
     li.querySelector('.style').onclick = ev => ev.stopPropagation();
 
     const details = li.querySelector('.details');
@@ -761,6 +808,7 @@ defOp.oninput = () => { DEFAULTS.opacity = Number(defOp.value); defOpVal.textCon
   $('def-palette-slot').append(palette);
 }
 $('apply-all').onclick = () => {
+  checkpoint('Apply style to all');
   for (const f of selected.values()) { f.properties.hl_color = DEFAULTS.color; f.properties.hl_opacity = DEFAULTS.opacity; f.properties.hl_width = DEFAULTS.width; }
   refreshSelection();
 };
@@ -773,7 +821,7 @@ function zoomTo(f) {
   map.fitBounds(b, { padding: 80, maxZoom: 17 });
 }
 
-$('clear').onclick = () => { selected.clear(); refreshSelection(); };
+$('clear').onclick = () => { checkpoint('Clear all'); selected.clear(); refreshSelection(); };
 const safeName = (name, fallback) => name.replace(/[^\w\-]+/g, '-').replace(/^-+|-+$/g, '') || fallback;
 function download(blob, filename) {
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: filename });
@@ -1154,6 +1202,7 @@ function cleanProps(raw, fallbackName) {
 
 /** Add features the worker has already validated to the active page. Returns a human-readable summary. */
 function applyImport({ features, invalid, bbox }) {
+  checkpoint('Import');
   const stamp = Date.now();
   let added = 0, duplicates = 0;
   features.forEach((raw, i) => {
@@ -1272,3 +1321,12 @@ if (!seen) notice.showModal();
 
 // Render the restored page's selection list (the map layer is filled once the map has loaded).
 refreshSelection();
+
+$('undo').onclick = undo;
+$('redo').onclick = redo;
+document.addEventListener('keydown', ev => {
+  if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.target.closest?.('input, textarea, select, dialog[open]')) return; // text fields keep their own undo
+  const k = ev.key.toLowerCase();
+  if (k === 'z' && !ev.shiftKey) { ev.preventDefault(); undo(); }
+  else if ((k === 'z' && ev.shiftKey) || k === 'y') { ev.preventDefault(); redo(); }
+});

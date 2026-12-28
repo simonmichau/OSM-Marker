@@ -18,7 +18,7 @@ h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #
 .list .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list .sub { display: block; font-size: 12px; color: #777; }
 .list button.x { border: 0; background: none; font-size: 16px; cursor: pointer; color: #888; }
-.actions { display: flex; gap: 8px; margin-top: 10px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 button { padding: 6px 12px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
 .list li.child { margin-left: 18px; padding: 3px 8px; border-left: 2px solid #ddd; border-radius: 0 6px 6px 0; }
@@ -138,3 +138,9 @@ li.sel-row.open .details { display: block; }
 li.sel-row .ico i { color: var(--hl, #555); }
 li.sel-row .ico .gl { background: var(--hl, #444); }
 li.sel-row .ico { filter: drop-shadow(0 0 0.6px #0008); }
+
+/* ---- undo / redo */
+.sel-head { display: flex; align-items: flex-end; justify-content: space-between; }
+.history { display: flex; gap: 4px; margin-bottom: 4px; }
+.history button { width: 30px; height: 26px; padding: 0; }
+.history button:disabled { opacity: .35; cursor: default; }
