@@ -20,6 +20,7 @@
     <div class="modes">
       <button id="mode-pick" class="on">Pick</button>
       <button id="mode-route">Route</button>
+      <button id="mode-draw">Draw</button>
     </div>
     <p class="hint" id="hint-pick">Click the map to find roads, railways, POIs and boundaries near the click.</p>
     <div id="route-controls" hidden>
@@ -31,6 +32,20 @@
       <div class="actions">
         <button id="route-add" disabled>Add route to selection</button>
         <button id="route-reset">Reset</button>
+      </div>
+    </div>
+    <div id="draw-controls" hidden>
+      <div class="tools" role="group" aria-label="Shape tool">
+        <button class="tool on" data-tool="rectangle" title="Rectangle"><i class="fa-regular fa-square"></i><span>Rectangle</span></button>
+        <button class="tool" data-tool="circle" title="Circle"><i class="fa-regular fa-circle"></i><span>Circle</span></button>
+        <button class="tool" data-tool="line" title="Line"><i class="fa-solid fa-bezier-curve"></i><span>Line</span></button>
+        <button class="tool" data-tool="polygon" title="Polygon"><i class="fa-solid fa-draw-polygon"></i><span>Polygon</span></button>
+      </div>
+      <p class="hint" id="draw-hint"></p>
+      <div id="draw-info"></div>
+      <div class="actions">
+        <button id="draw-finish" disabled>Finish</button>
+        <button id="draw-cancel" disabled>Cancel</button>
       </div>
     </div>
     <div id="status" role="status"></div>

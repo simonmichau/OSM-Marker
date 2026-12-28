@@ -193,7 +193,8 @@ function switchTo(id) {
   const next = pages.find(p => p.id === id);
   if (!next || id === activeId) return;
   activePage().view = currentView();
-  resetRoute(); // an unfinished route belongs to the page it was drawn on
+  resetRoute(); // an unfinished route or shape belongs to the page it was drawn on
+  cancelDraw();
   activeId = id;
   selected = next.features;
   refreshSelection();
@@ -215,6 +216,7 @@ function closePage(id) {
     activeId = neighbour.id;
     selected = neighbour.features;
     resetRoute();
+    cancelDraw();
     refreshSelection();
     if (neighbour.view) map.jumpTo({ center: neighbour.view.center, zoom: neighbour.view.zoom });
   }
@@ -255,6 +257,15 @@ map.on('load', () => {
     layout: { 'line-cap': 'round', 'line-join': 'round' } });
   map.addLayer({ id: 'sel-point', type: 'circle', source: 'sel', filter: ['==', '$type', 'Point'],
     paint: { 'circle-radius': ['max', 4, ['*', w, 1.8]], 'circle-color': color, 'circle-opacity': op, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3, 'circle-stroke-opacity': op } });
+  // In-progress shape (drawn above the highlights).
+  map.addSource('draw', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'draw-fill', type: 'fill', source: 'draw', filter: ['==', '$type', 'Polygon'],
+    paint: { 'fill-color': '#0a84ff', 'fill-opacity': 0.15 } });
+  map.addLayer({ id: 'draw-line', type: 'line', source: 'draw', filter: ['!=', '$type', 'Point'],
+    paint: { 'line-color': '#0a84ff', 'line-width': 3, 'line-dasharray': [2, 1.5] },
+    layout: { 'line-cap': 'round', 'line-join': 'round' } });
+  map.addLayer({ id: 'draw-pt', type: 'circle', source: 'draw', filter: ['==', '$type', 'Point'],
+    paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#0a84ff', 'circle-stroke-width': 2 } });
   pushSource(); // show the restored page's highlights
 });
 
@@ -263,6 +274,7 @@ map.getCanvas().style.cursor = 'crosshair';
 let lastClick;
 map.on('click', async e => {
   if (mode === 'route') return addWaypoint(e.lngLat);
+  if (mode === 'draw') return drawClick(e);
   const { lat, lng } = e.lngLat;
   lastClick = { lat, lon: lng };
   // ~8 screen pixels expressed in metres at this latitude/zoom.
@@ -450,7 +462,7 @@ function refreshSelection() {
       <span class="style"><span class="dot-slot"></span>
         <label class="ctl" title="Opacity">Opacity<input type="range" class="hl-op" min="0.1" max="1" step="0.05"><span class="op-val"></span></label>
         <label class="ctl" title="Line width">Width<input type="range" class="hl-w" min="1" max="16" step="1"><span class="w-val"></span></label></span>`;
-    setIcon(li.querySelector('.ico'), iconFor(f), f.properties.osm_type === 'route' ? null : f.properties);
+    setIcon(li.querySelector('.ico'), iconFor(f), ['route', 'shape'].includes(f.properties.osm_type) ? null : f.properties);
     li.querySelector('.name').textContent = f.properties.name ?? f.properties.ref ?? f.id;
     li.querySelector('.sub').textContent = subLabel(f);
     li.querySelector('.x').onclick = ev => { ev.stopPropagation(); selected.delete(f.id); refreshSelection(); };
@@ -481,12 +493,20 @@ function subLabel(f) {
   if (p.osm_type === 'route' && Number.isFinite(p.distance_m)) {
     return `route · ${(p.distance_m / 1000).toFixed(2)} km${p.profile ? ' · ' + p.profile : ''}`;
   }
+  if (p.osm_type === 'shape') {
+    const bits = [p.shape];
+    if (Number.isFinite(p.radius_m)) bits.push('r ' + fmtLen(p.radius_m));
+    else if (Number.isFinite(p.length_m)) bits.push(fmtLen(p.length_m));
+    if (Number.isFinite(p.area_m2)) bits.push(fmtArea(p.area_m2));
+    return bits.join(' · ');
+  }
   return String(f.id);
 }
 
 function iconFor(f) {
   const p = f.properties;
   if (p.osm_type === 'route') return 'fa-solid fa-route';
+  if (p.osm_type === 'shape') return SHAPE_ICONS[p.shape] ?? 'fa-solid fa-shapes';
   if (p.osm_type === 'street') return iconOf(p.railway ? 'railways' : 'roads');
   return iconOf(categoryOfTags(p));
 }
@@ -534,15 +554,18 @@ let currentRoute = null; // { geometry, distance, duration, profile }
 let routeSeq = 0; // drop stale responses
 
 function setMode(m) {
+  if (mode === 'draw' && m !== 'draw') { cancelDraw(); map.doubleClickZoom.enable(); }
+  if (m === 'draw' && mode !== 'draw') { map.doubleClickZoom.disable(); updateDraw(); }
   mode = m;
-  $('mode-pick').classList.toggle('on', m === 'pick');
-  $('mode-route').classList.toggle('on', m === 'route');
+  for (const k of ['pick', 'route', 'draw']) $('mode-' + k).classList.toggle('on', m === k);
   $('hint-pick').hidden = m !== 'pick';
   $('route-controls').hidden = m !== 'route';
+  $('draw-controls').hidden = m !== 'draw';
   map.getCanvas().style.cursor = m === 'route' ? 'copy' : 'crosshair';
 }
 $('mode-pick').onclick = () => setMode('pick');
 $('mode-route').onclick = () => setMode('route');
+$('mode-draw').onclick = () => setMode('draw');
 $('profile').onchange = () => updateRoute();
 
 function addWaypoint(lngLat) {
@@ -620,6 +643,206 @@ $('route-add').onclick = () => {
   setStatus(`Added Route ${n}`);
   resetRoute();
 };
+
+// ---------------------------------------------------------------- draw mode (rectangle, circle, line, polygon)
+
+const EARTH_R = 6371008.8;
+const rad = d => d * Math.PI / 180;
+const deg = r => r * 180 / Math.PI;
+const SHAPE_ICONS = {
+  rectangle: 'fa-regular fa-square', circle: 'fa-regular fa-circle',
+  line: 'fa-solid fa-bezier-curve', polygon: 'fa-solid fa-draw-polygon',
+};
+const SHAPE_LABEL = { rectangle: 'Rectangle', circle: 'Circle', line: 'Line', polygon: 'Polygon' };
+const TOOL_HINT = {
+  rectangle: 'Click one corner, then click the opposite corner.',
+  circle: 'Click the centre, then click again to set the radius.',
+  line: 'Click to add points. Double-click or Enter to finish · Backspace undoes the last point.',
+  polygon: 'Click to add corners. Double-click or Enter to close the shape · Backspace undoes the last point.',
+};
+
+const fmtLen = m => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(2)} km`);
+const fmtArea = m2 => (m2 < 1e6 ? `${Math.round(m2).toLocaleString('en')} m²` : `${(m2 / 1e6).toFixed(2)} km²`);
+
+function haversine(a, b) {
+  const dLat = rad(b[1] - a[1]), dLon = rad(b[0] - a[0]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH_R * Math.asin(Math.sqrt(h));
+}
+
+/** Point `dist` metres from `c` along `bearing` (radians clockwise from north). */
+function destination(c, dist, bearing) {
+  const d = dist / EARTH_R, lat1 = rad(c[1]), lon1 = rad(c[0]);
+  const lat2 = Math.asin(Math.sin(lat1) * Math.cos(d) + Math.cos(lat1) * Math.sin(d) * Math.cos(bearing));
+  const lon2 = lon1 + Math.atan2(Math.sin(bearing) * Math.sin(d) * Math.cos(lat1), Math.cos(d) - Math.sin(lat1) * Math.sin(lat2));
+  return [((deg(lon2) + 540) % 360) - 180, deg(lat2)];
+}
+
+function circleRing(center, radiusM, steps = 72) {
+  const ring = [];
+  for (let i = 0; i < steps; i++) ring.push(destination(center, radiusM, (2 * Math.PI * i) / steps));
+  ring.push(ring[0]);
+  return ring;
+}
+
+function rectRing(a, b) {
+  const [x1, x2] = [Math.min(a[0], b[0]), Math.max(a[0], b[0])];
+  const [y1, y2] = [Math.min(a[1], b[1]), Math.max(a[1], b[1])];
+  return [[x1, y1], [x2, y1], [x2, y2], [x1, y2], [x1, y1]];
+}
+
+const pathLength = pts => pts.slice(1).reduce((sum, p, i) => sum + haversine(pts[i], p), 0);
+
+/** Polygon area in m² (local equirectangular projection — accurate for city-scale shapes). */
+function ringArea(ring) {
+  const lat0 = ring.reduce((s, p) => s + p[1], 0) / ring.length;
+  const k = Math.cos(rad(lat0));
+  const xy = ring.map(p => [rad(p[0]) * EARTH_R * k, rad(p[1]) * EARTH_R]);
+  let a = 0;
+  for (let i = 0; i < xy.length; i++) { const [x1, y1] = xy[i], [x2, y2] = xy[(i + 1) % xy.length]; a += x1 * y2 - x2 * y1; }
+  return Math.abs(a) / 2;
+}
+
+let tool = 'rectangle';
+/** In-progress shape: { pts: [lng, lat][], cursor: [lng, lat] | null } or null. */
+let draw = null;
+
+const isPath = () => tool === 'line' || tool === 'polygon';
+
+function setTool(t) {
+  cancelDraw();
+  tool = t;
+  document.querySelectorAll('.tool').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+  $('draw-hint').textContent = TOOL_HINT[t];
+  updateDraw();
+}
+document.querySelectorAll('.tool').forEach(b => { b.onclick = () => setTool(b.dataset.tool); });
+$('draw-hint').textContent = TOOL_HINT[tool];
+
+function cancelDraw() {
+  draw = null;
+  updateDraw();
+}
+
+function drawClick(e) {
+  const p = [e.lngLat.lng, e.lngLat.lat];
+  if (!draw) draw = { pts: [], cursor: null };
+  if (tool === 'rectangle' || tool === 'circle') {
+    if (!draw.pts.length) draw.pts = [p];
+    else return tool === 'rectangle' ? finishRectangle(draw.pts[0], p) : finishCircle(draw.pts[0], p);
+  } else {
+    draw.pts.push(p);
+  }
+  draw.cursor = p;
+  updateDraw();
+}
+
+map.on('mousemove', e => {
+  if (mode !== 'draw' || !draw?.pts.length) return;
+  draw.cursor = [e.lngLat.lng, e.lngLat.lat];
+  updateDraw();
+});
+
+map.on('dblclick', e => {
+  if (mode !== 'draw' || !isPath()) return;
+  e.preventDefault();
+  finishPath();
+});
+
+document.addEventListener('keydown', ev => {
+  if (mode !== 'draw' || ev.target.closest?.('input, textarea, select, dialog[open]')) return;
+  if (ev.key === 'Escape') cancelDraw();
+  else if (ev.key === 'Enter') finishPath();
+  else if (ev.key === 'Backspace' && draw) {
+    ev.preventDefault();
+    draw.pts.pop();
+    if (!draw.pts.length) draw = null;
+    updateDraw();
+  }
+});
+
+$('draw-finish').onclick = finishPath;
+$('draw-cancel').onclick = cancelDraw;
+
+/** Remove consecutive duplicates (a double-click fires two clicks at the same spot). */
+const dedupe = pts => pts.filter((p, i) => i === 0 || p[0] !== pts[i - 1][0] || p[1] !== pts[i - 1][1]);
+
+function finishPath() {
+  if (!draw || !isPath()) return;
+  const pts = dedupe(draw.pts);
+  const need = tool === 'line' ? 2 : 3;
+  if (pts.length < need) { setStatus(`A ${tool} needs at least ${need} points.`, true); return; }
+  if (tool === 'line') {
+    commitShape('line', { type: 'LineString', coordinates: pts }, { length_m: Math.round(pathLength(pts)) });
+  } else {
+    const ring = [...pts, pts[0]];
+    commitShape('polygon', { type: 'Polygon', coordinates: [ring] }, { area_m2: Math.round(ringArea(ring)) });
+  }
+}
+
+function finishRectangle(a, b) {
+  if (a[0] === b[0] || a[1] === b[1]) { setStatus('Rectangle has no size — click a different corner.', true); return; }
+  const ring = rectRing(a, b);
+  commitShape('rectangle', { type: 'Polygon', coordinates: [ring] }, { area_m2: Math.round(ringArea(ring)) });
+}
+
+function finishCircle(center, edge) {
+  const r = haversine(center, edge);
+  if (r < 1) { setStatus('Circle radius is too small — click further from the centre.', true); return; }
+  commitShape('circle', { type: 'Polygon', coordinates: [circleRing(center, r)] },
+    { center, radius_m: Math.round(r * 10) / 10, area_m2: Math.round(Math.PI * r * r) });
+}
+
+function commitShape(kind, geometry, props) {
+  const n = [...selected.values()].filter(f => f.properties.shape === kind).length + 1;
+  const name = `${SHAPE_LABEL[kind]} ${n}`;
+  const id = `shape:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  draw = null;
+  updateDraw();
+  addFeature({ type: 'Feature', id, properties: { name, osm_type: 'shape', shape: kind, ...props }, geometry });
+  setStatus(`Added ${name}`);
+}
+
+/** Refresh the in-progress preview, the measurement readout and the button states. */
+function updateDraw() {
+  const feats = [];
+  let info = '';
+  if (draw?.pts.length) {
+    const { pts, cursor } = draw;
+    const end = cursor ?? pts.at(-1);
+    if (tool === 'rectangle') {
+      if (end[0] !== pts[0][0] && end[1] !== pts[0][1]) {
+        const ring = rectRing(pts[0], end);
+        feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } });
+        const w = haversine(ring[0], ring[1]), h = haversine(ring[0], ring[3]);
+        info = `${fmtLen(w)} × ${fmtLen(h)} · ${fmtArea(ringArea(ring))}`;
+      }
+    } else if (tool === 'circle') {
+      const r = haversine(pts[0], end);
+      if (r >= 1) {
+        feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [circleRing(pts[0], r)] } });
+        info = `Radius ${fmtLen(r)} · ${fmtArea(Math.PI * r * r)}`;
+      }
+      feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: pts[0] } });
+    } else {
+      const path = [...dedupe(pts), ...(cursor ? [cursor] : [])];
+      if (path.length >= 2) {
+        const asPolygon = tool === 'polygon' && path.length >= 3;
+        feats.push({ type: 'Feature', properties: {}, geometry: asPolygon
+          ? { type: 'Polygon', coordinates: [[...path, path[0]]] }
+          : { type: 'LineString', coordinates: path } });
+        info = tool === 'line' ? `${dedupe(pts).length} point(s) · ${fmtLen(pathLength(path))}`
+          : asPolygon ? `${dedupe(pts).length} corner(s) · ${fmtArea(ringArea(path))}` : `${dedupe(pts).length} corner(s)`;
+      }
+      for (const p of dedupe(pts)) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: p } });
+    }
+  }
+  map.getSource('draw')?.setData({ type: 'FeatureCollection', features: feats });
+  $('draw-info').textContent = info;
+  $('draw-cancel').disabled = !draw;
+  $('draw-finish').disabled = !(draw && isPath() && dedupe(draw.pts).length >= (tool === 'line' ? 2 : 3));
+  $('draw-finish').hidden = !isPath();
+}
 
 // ---------------------------------------------------------------- import
 
