@@ -195,6 +195,7 @@ function switchTo(id) {
   activePage().view = currentView();
   resetRoute(); // an unfinished route or shape belongs to the page it was drawn on
   cancelDraw();
+  hideHover();
   activeId = id;
   selected = next.features;
   refreshSelection();
@@ -266,6 +267,15 @@ map.on('load', () => {
     layout: { 'line-cap': 'round', 'line-join': 'round' } });
   map.addLayer({ id: 'draw-pt', type: 'circle', source: 'draw', filter: ['==', '$type', 'Point'],
     paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#0a84ff', 'circle-stroke-width': 2 } });
+  // Note labels (top-most so they stay readable over fills).
+  map.addSource('notes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'notes', type: 'symbol', source: 'notes',
+    layout: {
+      'text-field': ['get', 'text'], 'text-font': ['Noto Sans Bold'], 'text-size': 13, 'text-max-width': 12,
+      'text-anchor': ['get', 'anchor'], 'text-offset': [0, -0.6],
+      'text-allow-overlap': true, 'text-ignore-placement': true,
+    },
+    paint: { 'text-color': '#1c1c1e', 'text-halo-color': '#fff', 'text-halo-width': 2 } });
   pushSource(); // show the restored page's highlights
 });
 
@@ -388,8 +398,162 @@ function addFeature(feature, refresh = true, page = activePage()) {
 
 function pushSource() {
   map.getSource('sel')?.setData({ type: 'FeatureCollection', features: [...selected.values()] });
+  map.getSource('notes')?.setData(notesCollection());
+  hasHoverNotes = [...selected.values()].some(f => f.properties.hl_note?.trim() && noteMode(f.properties) === 'hover');
+  if (!hasHoverNotes) hideHover();
   persist();
 }
+
+// ---------------------------------------------------------------- annotations (notes)
+// A note is free text stored in the feature's `hl_note` property (not `note`, which is a real OSM tag).
+// It is listed in the row and — unless `hl_note_show` is false — drawn as a label on the map.
+
+const NOTE_MAX = 500;
+const NOTE_MODES = ['always', 'hover', 'hidden'];
+/** How a note is shown: always as a map label, only in a popup on hover, or not on the map. (`hl_note_show:false` is the legacy "hidden".) */
+const noteMode = p => (NOTE_MODES.includes(p.hl_note_mode) ? p.hl_note_mode : p.hl_note_show === false ? 'hidden' : 'always');
+const noteOpen = new Set(); // ids of features whose note editor is open (survives list rebuilds)
+const labelCache = new WeakMap();
+
+function alongLine(coords) {
+  const total = pathLength(coords);
+  let walked = 0;
+  for (let i = 1; i < coords.length; i++) {
+    const seg = haversine(coords[i - 1], coords[i]);
+    if (walked + seg >= total / 2 && seg > 0) {
+      const t = (total / 2 - walked) / seg;
+      return [coords[i - 1][0] + (coords[i][0] - coords[i - 1][0]) * t, coords[i - 1][1] + (coords[i][1] - coords[i - 1][1]) * t];
+    }
+    walked += seg;
+  }
+  return coords[0];
+}
+
+function ringCentroid(ring) {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const [x1, y1] = ring[i], [x2, y2] = ring[i + 1], k = x1 * y2 - x2 * y1;
+    a += k; cx += (x1 + x2) * k; cy += (y1 + y2) * k;
+  }
+  if (Math.abs(a) < 1e-12) return ring[0];
+  return [cx / (3 * a), cy / (3 * a)];
+}
+
+/** Where a feature's note label goes: the point itself, the middle of a line, or a polygon's centroid. */
+function labelPoint(f) {
+  if (labelCache.has(f)) return labelCache.get(f);
+  const g = f.geometry, c = g.coordinates;
+  const longest = lines => lines.reduce((best, l) => (pathLength(l) > pathLength(best) ? l : best));
+  const biggest = polys => polys.reduce((best, p) => (ringArea(p[0]) > ringArea(best[0]) ? p : best));
+  const pt = g.type === 'Point' ? c
+    : g.type === 'MultiPoint' ? c[0]
+    : g.type === 'LineString' ? alongLine(c)
+    : g.type === 'MultiLineString' ? alongLine(longest(c))
+    : g.type === 'Polygon' ? ringCentroid(c[0])
+    : g.type === 'MultiPolygon' ? ringCentroid(biggest(c)[0]) : null;
+  labelCache.set(f, pt);
+  return pt;
+}
+
+function notesCollection() {
+  const features = [];
+  for (const f of selected.values()) {
+    const note = (f.properties.hl_note ?? '').trim();
+    if (!note || noteMode(f.properties) !== 'always') continue;
+    const pt = labelPoint(f);
+    if (!pt) continue;
+    const lines = note.split('\n'), first = lines[0];
+    // Labels only wrap at spaces, so cap unbroken words (e.g. URLs) to keep them from spanning the map.
+    const words = first.split(/\s+/).map(w => (w.length > 24 ? w.slice(0, 23) + '…' : w)).join(' ');
+    const text = words.slice(0, 60) + (words.length > 60 || lines.length > 1 ? '…' : '');
+    features.push({ type: 'Feature', properties: { text, anchor: f.geometry.type.endsWith('Point') ? 'bottom' : 'center' },
+      geometry: { type: 'Point', coordinates: pt } });
+  }
+  return { type: 'FeatureCollection', features };
+}
+
+/** The note section of a selected row: an Add/Edit button, a preview, and an editor with a "Show on map" switch. */
+function noteSection(f) {
+  const wrap = document.createElement('div');
+  wrap.className = 'note';
+  wrap.onclick = ev => ev.stopPropagation();
+  wrap.innerHTML = `<button class="note-btn"></button><div class="note-preview"></div>
+    <div class="note-edit" hidden><textarea rows="3" maxlength="${NOTE_MAX}" placeholder="Add a note…" aria-label="Note"></textarea>
+    <label class="note-show">Show
+      <select aria-label="Note display">
+        <option value="always">always on the map</option>
+        <option value="hover">only on hover</option>
+        <option value="hidden">not on the map</option>
+      </select></label></div>`;
+  const btn = wrap.querySelector('.note-btn'), preview = wrap.querySelector('.note-preview');
+  const editor = wrap.querySelector('.note-edit'), ta = wrap.querySelector('textarea'), modeSel = wrap.querySelector('select');
+
+  const sync = () => {
+    const has = !!f.properties.hl_note;
+    btn.innerHTML = `<i class="fa-regular fa-note-sticky"></i> ${has ? 'Edit note' : 'Add note'}`;
+    preview.textContent = f.properties.hl_note ?? '';
+    preview.hidden = !has || !editor.hidden;
+  };
+  editor.hidden = !noteOpen.has(f.id);
+  ta.value = f.properties.hl_note ?? '';
+  modeSel.value = noteMode(f.properties);
+  sync();
+
+  btn.onclick = () => {
+    editor.hidden = !editor.hidden;
+    if (editor.hidden) noteOpen.delete(f.id); else { noteOpen.add(f.id); ta.focus(); }
+    sync();
+  };
+  // Update the map only (no list rebuild), so typing keeps focus.
+  ta.oninput = () => {
+    if (ta.value.trim()) f.properties.hl_note = ta.value; else delete f.properties.hl_note;
+    sync();
+    pushSource();
+  };
+  modeSel.onchange = () => { f.properties.hl_note_mode = modeSel.value; delete f.properties.hl_note_show; pushSource(); };
+  return wrap;
+}
+
+
+// ---------------------------------------------------------------- hover notes
+// Notes set to "only on hover" show in a popup (full text) while the pointer is over the highlight.
+
+let hasHoverNotes = false;
+let hoverPopup = null;
+let hoverKey = null;
+
+function hideHover() {
+  hoverPopup?.remove();
+  hoverPopup = null;
+  hoverKey = null;
+}
+
+function updateHover(e) {
+  if (!hasHoverNotes || !map.getLayer('sel-fill')) return hideHover();
+  const r = 6; // forgiving hit area so thin lines are easy to hover
+  const hits = map.queryRenderedFeatures([[e.point.x - r, e.point.y - r], [e.point.x + r, e.point.y + r]],
+    { layers: ['sel-point', 'sel-line', 'sel-fill'] })
+    .filter(f => f.properties.hl_note?.trim() && noteMode(f.properties) === 'hover');
+  if (!hits.length) return hideHover();
+
+  const { hl_note: note, name } = hits[0].properties;
+  const key = `${name}\n${note}`;
+  if (!hoverPopup) hoverPopup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 14, maxWidth: '300px', className: 'hover-note' });
+  if (key !== hoverKey) {
+    hoverKey = key;
+    const el = document.createElement('div');
+    if (name) { const h = document.createElement('strong'); h.textContent = name; el.append(h); }
+    const body = document.createElement('div');
+    body.textContent = note; // textContent: notes are untrusted text, never markup
+    el.append(body);
+    hoverPopup.setDOMContent(el);
+  }
+  hoverPopup.setLngLat(e.lngLat);
+  if (!hoverPopup.isOpen()) hoverPopup.addTo(map);
+}
+
+map.on('mousemove', updateHover);
+map.getCanvas().addEventListener('mouseleave', hideHover);
 
 // ---------------------------------------------------------------- colour palette
 
@@ -480,7 +644,7 @@ function refreshSelection() {
     wIn.oninput = () => { f.properties.hl_width = Number(wIn.value); wVal.textContent = wIn.value + 'px'; pushSource(); };
     li.querySelector('.style').onclick = ev => ev.stopPropagation();
 
-    li.append(palette);
+    li.append(palette, noteSection(f));
     li.onclick = () => zoomTo(f);
     ul.append(li);
   }
@@ -897,6 +1061,10 @@ function importGeoJSON(text) {
     if (!(typeof props.hl_color === 'string' && /^#[0-9a-f]{6}$/i.test(props.hl_color))) delete props.hl_color;
     if (!(Number.isFinite(props.hl_opacity) && props.hl_opacity >= 0.1 && props.hl_opacity <= 1)) delete props.hl_opacity;
     if (!(Number.isFinite(props.hl_width) && props.hl_width >= 1 && props.hl_width <= 16)) delete props.hl_width;
+    if (typeof props.hl_note !== 'string' || !props.hl_note.trim()) delete props.hl_note;
+    else props.hl_note = props.hl_note.slice(0, NOTE_MAX);
+    if (typeof props.hl_note_show !== 'boolean') delete props.hl_note_show;
+    if (!NOTE_MODES.includes(props.hl_note_mode)) delete props.hl_note_mode;
     if (!props.name && !props.ref) props.name = `Imported ${added + 1}`;
 
     addFeature({ type: 'Feature', id, properties: props, geometry: raw.geometry }, false);
