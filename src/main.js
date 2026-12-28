@@ -1,6 +1,7 @@
 import maplibregl from 'https://esm.sh/maplibre-gl@5.6.0';
 import { findCandidates, fetchGeometry, fetchStreet, CATEGORIES, categoryOfTags, iconOf } from './osm.js';
 import { route } from './routing.js';
+import { searchPlaces } from './search.js';
 import { iconForTags, loadIcons } from './icons.js';
 import { COORD_DEPTH, validCoords } from './geo.js';
 import { openStore, featureKey } from './store.js';
@@ -812,6 +813,68 @@ $('apply-all').onclick = () => {
   for (const f of selected.values()) { f.properties.hl_color = DEFAULTS.color; f.properties.hl_opacity = DEFAULTS.opacity; f.properties.hl_width = DEFAULTS.width; }
   refreshSelection();
 };
+
+// ---------------------------------------------------------------- place search
+const searchForm = $('search'), searchQ = $('search-q'), searchList = $('search-results');
+let searchMarker = null;
+
+function clearSearch() {
+  searchList.replaceChildren();
+  searchList.hidden = true;
+  searchMarker?.remove();
+  searchMarker = null;
+}
+
+function goTo(r) {
+  searchMarker?.remove();
+  searchMarker = new maplibregl.Marker({ color: '#0a84ff' }).setLngLat([r.lon, r.lat]).addTo(map);
+  if (r.bbox && (r.bbox[0] !== r.bbox[2] || r.bbox[1] !== r.bbox[3])) map.fitBounds([[r.bbox[0], r.bbox[1]], [r.bbox[2], r.bbox[3]]], { padding: 60, maxZoom: 17 });
+  else map.flyTo({ center: [r.lon, r.lat], zoom: Math.max(map.getZoom(), 16) });
+}
+
+function renderSearch(results, q) {
+  searchList.replaceChildren();
+  searchList.hidden = false;
+  if (!results.length) { searchList.innerHTML = '<li class="empty"></li>'; searchList.firstChild.textContent = `No places found for “${q}”`; return; }
+  for (const r of results) {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="label"><span class="name"></span><span class="sub"></span></span>';
+    li.querySelector('.name').textContent = r.name;
+    li.querySelector('.sub').textContent = [r.kind, r.detail].filter(Boolean).join(' · ');
+    li.title = 'Show on the map';
+    li.onclick = () => goTo(r);
+    if (r.type) {
+      const add = document.createElement('button');
+      add.className = 'add'; add.title = 'Add as highlight'; add.setAttribute('aria-label', `Highlight ${r.name}`);
+      add.innerHTML = '<i class="fa-solid fa-plus"></i>';
+      add.onclick = ev => { ev.stopPropagation(); goTo(r); select({ type: r.type, id: r.id, name: r.name }); };
+      li.append(add);
+    }
+    searchList.append(li);
+  }
+}
+
+searchForm.onsubmit = async ev => {
+  ev.preventDefault();
+  const q = searchQ.value.trim();
+  if (!q) return clearSearch();
+  const go = $('search-go');
+  go.disabled = true;
+  setStatus(`Searching for “${q}”…`);
+  try {
+    const b = map.getBounds();
+    const results = await searchPlaces(q, [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
+    renderSearch(results, q);
+    setStatus(results.length ? '' : `No places found for “${q}”`);
+    if (results.length === 1) goTo(results[0]);
+  } catch (err) {
+    setStatus(err.message, true);
+  } finally {
+    go.disabled = false;
+  }
+};
+searchQ.addEventListener('keydown', ev => { if (ev.key === 'Escape') { searchQ.value = ''; clearSearch(); } });
+searchQ.addEventListener('search', () => { if (!searchQ.value) clearSearch(); }); // the field's own ✕ button
 
 function zoomTo(f) {
   const b = new maplibregl.LngLatBounds();

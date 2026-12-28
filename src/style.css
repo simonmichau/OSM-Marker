@@ -144,3 +144,15 @@ li.sel-row .ico { filter: drop-shadow(0 0 0.6px #0008); }
 .history { display: flex; gap: 4px; margin-bottom: 4px; }
 .history button { width: 30px; height: 26px; padding: 0; }
 .history button:disabled { opacity: .35; cursor: default; }
+
+/* ---- place search */
+#search { display: flex; gap: 4px; margin-bottom: 8px; }
+#search input { flex: 1; min-width: 0; padding: 7px 10px; font: inherit; border: 1px solid #bbb; border-radius: 6px; }
+#search input:focus { outline: 2px solid #0a84ff55; border-color: #0a84ff; }
+#search button { padding: 0 12px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; }
+#search button:disabled { opacity: .5; cursor: progress; }
+#search-results { margin: 0 0 10px; max-height: 260px; overflow-y: auto; }
+#search-results li { cursor: pointer; }
+#search-results .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#search-results .add { border: 1px solid #bbb; background: #fff; border-radius: 50%; width: 26px; height: 26px; cursor: pointer; flex: none; color: #0a84ff; }
+#search-results .add:hover { background: #0a84ff; color: #fff; }

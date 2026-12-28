@@ -17,6 +17,11 @@
   </nav>
   <aside id="panel">
     <h1>OSM Picker</h1>
+    <form id="search" role="search" autocomplete="off">
+      <input id="search-q" type="search" placeholder="Search a place or address…" aria-label="Search a place or address" maxlength="200">
+      <button type="submit" id="search-go" title="Search"><i class="fa-solid fa-magnifying-glass"></i></button>
+    </form>
+    <ul id="search-results" class="list" hidden></ul>
     <div class="modes">
       <button id="mode-pick" class="on">Pick</button>
       <button id="mode-route">Route</button>
@@ -81,7 +86,7 @@
     <h2 id="notice-title">Please use responsibly</h2>
     <div class="warn">
       <strong>Free, shared services.</strong> This app talks directly from your browser to community-run services:
-      the <b>Overpass API</b> (OpenStreetMap data), the <b>OSRM routing servers</b> run by FOSSGIS, and the
+      the <b>Overpass API</b> (OpenStreetMap data), the <b>Nominatim</b> search service, the <b>OSRM routing servers</b> run by FOSSGIS, and the
       <b>OpenFreeMap</b> tile server. They have fair-use limits, no guarantees, and may answer
       <code>429 Too Many Requests</code> or time out.
     </div>
@@ -96,6 +101,7 @@
       <ul class="credits">
         <li>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL)</li>
         <li>Basemap: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, © OpenMapTiles; rendering by <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre GL JS</a></li>
+        <li>Place search: <a href="https://nominatim.org" target="_blank" rel="noopener">Nominatim</a> (OpenStreetMap Foundation)</li>
         <li>Routing: <a href="https://routing.openstreetmap.de" target="_blank" rel="noopener">routing.openstreetmap.de</a> (OSRM, FOSSGIS)</li>
         <li>Tag-to-icon mapping: <a href="https://github.com/openstreetmap/id-tagging-schema" target="_blank" rel="noopener">iD tagging schema</a> (ISC)</li>
         <li>Icons: <a href="https://github.com/mapbox/maki" target="_blank" rel="noopener">Maki</a> (CC0), <a href="https://github.com/ideditor/temaki" target="_blank" rel="noopener">Temaki</a> (CC0), <a href="https://fontawesome.com" target="_blank" rel="noopener">Font Awesome Free</a> (CC BY 4.0)</li>
