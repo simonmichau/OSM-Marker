@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OSM Picker</title>
+  <meta name="description" content="Pick OpenStreetMap roads, buildings, areas and routes and highlight them on a map." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23ff3b30'/%3E%3Ccircle cx='16' cy='16' r='6' fill='white'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
+  <link rel="stylesheet" href="src/style.css" />
+</head>
+<body>
+  <aside id="panel">
+    <h1>OSM Picker</h1>
+    <div class="modes">
+      <button id="mode-pick" class="on">Pick</button>
+      <button id="mode-route">Route</button>
+    </div>
+    <p class="hint" id="hint-pick">Click the map to find roads, railways, POIs and boundaries near the click.</p>
+    <div id="route-controls" hidden>
+      <p class="hint">Click to set start, (optional) via points and end. Drag markers to adjust.</p>
+      <label>Profile
+        <select id="profile"><option value="car">Car</option><option value="bike">Bike</option><option value="foot">Foot</option></select>
+      </label>
+      <div id="route-info"></div>
+      <div class="actions">
+        <button id="route-add" disabled>Add route to selection</button>
+        <button id="route-reset">Reset</button>
+      </div>
+    </div>
+    <div id="status" role="status"></div>
+
+    <h2>Candidates</h2>
+    <div id="candidates"><p class="empty-note">Nothing yet</p></div>
+
+    <h2>Selected <span id="count"></span></h2>
+    <div class="defaults">
+      <span>New highlights</span>
+      <span id="def-color-slot"></span>
+      <input type="range" id="def-opacity" min="0.1" max="1" step="0.05" title="Default opacity" />
+      <span id="def-op-val"></span>
+      <button id="apply-all" disabled title="Apply these to all selected items">Apply to all</button>
+      <div id="def-palette-slot" class="palette-slot"></div>
+    </div>
+    <ul id="selected" class="list"><li class="empty">Nothing selected</li></ul>
+    <div class="actions">
+      <button id="import" title="Import a GeoJSON file (or drop one on the map)">Import…</button>
+      <input type="file" id="import-file" accept=".geojson,.json,application/geo+json,application/json" hidden />
+      <button id="export" disabled>Export GeoJSON</button>
+      <button id="clear" disabled>Clear</button>
+    </div>
+    <p class="footer"><button id="notice-open" class="link">Fair use &amp; credits</button></p>
+  </aside>
+  <div id="map"></div>
+
+  <dialog id="notice" aria-labelledby="notice-title">
+    <h2 id="notice-title">Please use responsibly</h2>
+    <div class="warn">
+      <strong>Free, shared services.</strong> This app talks directly from your browser to community-run services:
+      the <b>Overpass API</b> (OpenStreetMap data), the <b>OSRM routing servers</b> run by FOSSGIS, and the
+      <b>OpenFreeMap</b> tile server. They have fair-use limits, no guarantees, and may answer
+      <code>429 Too Many Requests</code> or time out.
+    </div>
+    <ul>
+      <li>Avoid clicking rapidly or repeatedly re-selecting very large features (countries, long streets, big boundaries).</li>
+      <li>Don't script or automate this app, and don't use it for bulk data extraction.</li>
+      <li>If you see a rate-limit message, wait a minute before trying again.</li>
+      <li>For heavy or commercial use, run your own Overpass and OSRM instances.</li>
+    </ul>
+    <details>
+      <summary>Data &amp; credits</summary>
+      <ul class="credits">
+        <li>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL)</li>
+        <li>Basemap: <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, © OpenMapTiles; rendering by <a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre GL JS</a></li>
+        <li>Routing: <a href="https://routing.openstreetmap.de" target="_blank" rel="noopener">routing.openstreetmap.de</a> (OSRM, FOSSGIS)</li>
+        <li>Tag-to-icon mapping: <a href="https://github.com/openstreetmap/id-tagging-schema" target="_blank" rel="noopener">iD tagging schema</a> (ISC)</li>
+        <li>Icons: <a href="https://github.com/mapbox/maki" target="_blank" rel="noopener">Maki</a> (CC0), <a href="https://github.com/ideditor/temaki" target="_blank" rel="noopener">Temaki</a> (CC0), <a href="https://fontawesome.com" target="_blank" rel="noopener">Font Awesome Free</a> (CC BY 4.0)</li>
+      </ul>
+    </details>
+    <form method="dialog"><button id="notice-ok" value="ok" class="primary">Got it</button></form>
+  </dialog>
+  <noscript><p style="padding:16px">OSM Picker needs JavaScript.</p></noscript>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
