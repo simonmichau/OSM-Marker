@@ -609,6 +609,8 @@ function colorControl(getColor, setColor) {
   return { dot, palette };
 }
 
+const expanded = new Set(); // ids of rows whose properties are shown
+
 function refreshSelection() {
   const features = [...selected.values()];
   pushSource();
@@ -623,9 +625,10 @@ function refreshSelection() {
     const li = document.createElement('li');
     li.classList.add('sel-row');
     li.innerHTML = `<span class="ico"></span><span class="label"><span class="name"></span><span class="sub"></span></span><button class="x" title="Remove">×</button>
-      <span class="style"><span class="dot-slot"></span>
+      <div class="details"><span class="style"><span class="dot-slot"></span>
         <label class="ctl" title="Opacity">Opacity<input type="range" class="hl-op" min="0.1" max="1" step="0.05"><span class="op-val"></span></label>
-        <label class="ctl" title="Line width">Width<input type="range" class="hl-w" min="1" max="16" step="1"><span class="w-val"></span></label></span>`;
+        <label class="ctl" title="Line width">Width<input type="range" class="hl-w" min="1" max="16" step="1"><span class="w-val"></span></label></span></div>`;
+    li.style.setProperty('--hl', f.properties.hl_color ?? DEFAULTS.color); // tints the row's icon
     setIcon(li.querySelector('.ico'), iconFor(f), ['route', 'shape'].includes(f.properties.osm_type) ? null : f.properties);
     li.querySelector('.name').textContent = f.properties.name ?? f.properties.ref ?? f.id;
     li.querySelector('.sub').textContent = subLabel(f);
@@ -635,7 +638,7 @@ function refreshSelection() {
     op.value = f.properties.hl_opacity;
     opVal.textContent = Math.round(op.value * 100) + '%';
     // Update the map only (no list rebuild) so dragging a slider keeps focus.
-    const { dot, palette } = colorControl(() => f.properties.hl_color, hex => { f.properties.hl_color = hex; pushSource(); });
+    const { dot, palette } = colorControl(() => f.properties.hl_color, hex => { f.properties.hl_color = hex; li.style.setProperty('--hl', hex); pushSource(); });
     li.querySelector('.dot-slot').replaceWith(dot);
     op.oninput = () => { f.properties.hl_opacity = Number(op.value); opVal.textContent = Math.round(op.value * 100) + '%'; pushSource(); };
     const wIn = li.querySelector('.hl-w'), wVal = li.querySelector('.w-val');
@@ -644,8 +647,19 @@ function refreshSelection() {
     wIn.oninput = () => { f.properties.hl_width = Number(wIn.value); wVal.textContent = wIn.value + 'px'; pushSource(); };
     li.querySelector('.style').onclick = ev => ev.stopPropagation();
 
-    li.append(palette, noteSection(f));
-    li.onclick = () => zoomTo(f);
+    const details = li.querySelector('.details');
+    details.append(palette, noteSection(f));
+    details.onclick = ev => ev.stopPropagation(); // clicks inside the properties must not collapse the row
+    // Properties stay collapsed until the row is clicked.
+    const open = expanded.has(f.id);
+    li.classList.toggle('open', open);
+    li.setAttribute('aria-expanded', open);
+    li.onclick = () => {
+      const now = li.classList.toggle('open');
+      li.setAttribute('aria-expanded', now);
+      if (now) expanded.add(f.id); else expanded.delete(f.id);
+      if (now) zoomTo(f);
+    };
     ul.append(li);
   }
 }
